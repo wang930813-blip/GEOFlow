@@ -225,7 +225,7 @@ final class OpenPlatformDataController extends BaseApiController
 
     /**
      * 作品引用追踪
-     * 返回当前筛选范围内回答引用的作品标题、来源地址、平台和诊断时间。
+     * 返回已匹配自有作品的引用次数、作品数、平台数，以及逐条问答证据。
      * @Url [GET] /api/v1/open-platform/citations
      *      登录 是
      *      run_id integer 可选 诊断记录编号；未传时使用日期范围内最新的已完成记录
@@ -236,9 +236,9 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-11-20 10:41:07
+     * @UpdateTime: 2026-11-30 11:19:03
      *
-     * @Return JsonResponse 筛选条件、诊断摘要和作品引用列表
+     * @Return JsonResponse 筛选条件、诊断摘要、引用统计和作品引用列表
      * @Throws ApiException|ValidationException 令牌权限不足、记录越权或筛选参数无效
      */
     public function citations(
@@ -253,6 +253,7 @@ final class OpenPlatformDataController extends BaseApiController
             'filters' => $dashboard['filters'] ?? [],
             'diagnosis' => $this->diagnosisMetadata($diagnosis),
             'items' => $diagnosis['citations'] ?? [],
+            'summary' => $diagnosis['citation_summary'] ?? ['citation_count' => 0, 'article_count' => 0, 'platform_count' => 0],
         ]);
     }
 

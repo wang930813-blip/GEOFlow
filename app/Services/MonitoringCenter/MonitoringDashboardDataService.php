@@ -36,6 +36,7 @@ final class MonitoringDashboardDataService
     public function __construct(
         private readonly MonitoringReportDataService $reportDataService,
         private readonly BrandDiagnosisReportAnalytics $diagnosisAnalytics,
+        private readonly WorkCitationTrackingService $workCitationTracking,
     ) {}
 
     /**
@@ -224,7 +225,7 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-11-21 09:27:35
+     * @UpdateTime: 2026-11-30 11:27:55
      *
      * @Param: Site|null $site 当前站点
      *
@@ -309,6 +310,7 @@ final class MonitoringDashboardDataService
             ->when($selectedPlatform !== '', fn (Collection $items): Collection => $items
                 ->filter(fn (BrandDiagnosisResult $result): bool => $this->platformKey((string) $result->platform) === $selectedPlatform))
             ->values();
+        $workCitations = $this->workCitationTracking->track($run, $site, $ownerAdminId, $results, $selectedQuestions);
 
         return [
             'id' => (int) $run->id,
@@ -326,7 +328,8 @@ final class MonitoringDashboardDataService
             'questions' => $this->questions($selectedQuestions, $selectedPlatform),
             'sources' => $this->sources($results),
             'conversations' => $this->conversations($selectedQuestions, $selectedPlatform),
-            'citations' => $this->citations($results),
+            'citations' => $workCitations['items'],
+            'citation_summary' => $workCitations['summary'],
             'filter_options' => [
                 'platforms' => $platformOptions,
                 'questions' => $questionOptions,
@@ -678,38 +681,6 @@ final class MonitoringDashboardDataService
             ->filter(static fn (array $source): bool => Str::isUrl($source['url'], ['http', 'https']))
             ->uniqueStrict('url')
             ->values()
-            ->all();
-    }
-
-    /**
-     * 输出可在作品引用页面展示的来源引用记录。
-     *
-     * @Author: cdkay
-     *
-     * @CreateTime: 2026-11-02 17:37:32
-     *
-     * @UpdateTime: 2026-11-02 18:05:28
-     *
-     * @Param: Collection<int,BrandDiagnosisResult> $results 诊断结果
-     *
-     * @Return: list<array<string,mixed>> 引用记录
-     *
-     * @Throws: 无
-     */
-    private function citations(Collection $results): array
-    {
-        return $results
-            ->flatMap(function (BrandDiagnosisResult $result): Collection {
-                return $result->sources->map(fn (BrandDiagnosisSource $source): array => [
-                    'title' => (string) ($source->title ?: $source->url),
-                    'category' => (string) ($source->source_type ?: '内容'),
-                    'platform' => BrandDiagnosisPlatform::label((string) $result->platform),
-                    'url' => (string) $source->url,
-                    'time' => $result->checked_at?->format('Y-m-d H:i') ?? '',
-                ]);
-            })
-            ->values()
-            ->take(100)
             ->all();
     }
 

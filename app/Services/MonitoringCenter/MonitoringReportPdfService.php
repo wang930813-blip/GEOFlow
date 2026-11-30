@@ -930,10 +930,10 @@ final class MonitoringReportPdfService
 
     /**
      * @Name: citationSection
-     * @Description: 绘制诊断作品引用明细，并将来源地址输出为 PDF 可点击链接。
+     * @Description: 绘制已确认的作品引用和关联问题，并将来源地址输出为 PDF 可点击链接。
      * @Author: cdkay
      * @CreateTime: 2026-11-16 16:16:41
-     * @UpdateTime: 2026-11-17 09:59:34
+     * @UpdateTime: 2026-11-30 11:31:53
      * @Param list<array<string,mixed>> $citations 作品引用记录
      * @Return string 作品引用区 HTML
      * @Throws \RuntimeException TCPDF 无法处理引用数据时抛出异常
@@ -949,7 +949,7 @@ final class MonitoringReportPdfService
             $title = $this->escape((string) ($citation['title'] ?? '未命名作品'));
             $rows[] = [
                 $url !== '' ? '<a href="'.$this->escape($url).'" style="color:#28553a">'.$title.'</a>' : $title,
-                (string) ($citation['category'] ?? '内容'),
+                $this->escape((string) ($citation['question'] ?? '—')),
                 (string) ($citation['platform'] ?? '—'),
                 (string) ($citation['time'] ?? '—'),
                 $link,
@@ -957,7 +957,7 @@ final class MonitoringReportPdfService
         }
 
         return $this->sectionTitle('CONTENT CITATIONS', '作品引用明细', count($citations).' 条记录')
-            .$this->table(['作品或来源', '类型', '引用平台', '诊断时间', '来源地址'], $rows, [27, 12, 13, 17, 31]);
+            .$this->table(['作品', '问题', '引用平台', '诊断时间', '来源地址'], $rows, [25, 26, 11, 16, 22]);
     }
 
     /**

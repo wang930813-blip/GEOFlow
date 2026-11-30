@@ -16,6 +16,7 @@ namespace Tests\Feature;
 use App\Models\Admin;
 use App\Models\Article;
 use App\Models\Author;
+use App\Models\BrandDiagnosisRun;
 use App\Models\Category;
 use App\Models\MediaResource;
 use App\Models\MediaSubmission;
@@ -129,6 +130,103 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $this->getJson(self::ENDPOINT, ['Authorization' => 'Bearer '.$token])
             ->assertForbidden()
             ->assertJsonPath('error.code', 'insufficient_scope');
+    }
+
+    /**
+     * @Name: 验证引用与自有已发布文章的归因
+     * @Description: 通过开放平台读取引用，覆盖媒体链接、官网、引用角标、租户隔离及重复引用。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 11:24:55
+     * @UpdateTime: 2026-11-30 11:24:55
+     * @Return: void
+     */
+    public function test_open_platform_matches_confirmed_citations_to_owned_publications(): void
+    {
+        [$owner, $site] = $this->createSite('作品所有者');
+        [$otherOwner, $otherSite] = $this->createSite('外部作品所有者');
+        $article = $this->createArticle($site, $owner, '自有文章');
+        $article->update(['status' => 'published', 'published_at' => now()->subDay()]);
+        $otherArticle = $this->createArticle($otherSite, $otherOwner, '外部文章');
+        $resource = MediaResource::query()->create([
+            'source_type' => MediaResource::SOURCE_WEBSITE,
+            'external_resource_id' => 'work-citation-source',
+            'title' => '媒体资源',
+            'status' => 'active',
+        ]);
+        $publication = MediaSubmission::query()->create([
+            'site_id' => $site->id,
+            'owner_admin_id' => $owner->id,
+            'article_id' => $article->id,
+            'media_resource_id' => $resource->id,
+            'source_type' => $resource->source_type,
+            'title_snapshot' => '已投放的作品',
+            'content_snapshot' => '<p>已投放的正文</p>',
+            'status' => 'published',
+            'published_url' => 'https://news.example.com/view?id=42',
+        ]);
+        $publication->replicate()->fill([
+            'site_id' => $otherSite->id,
+            'owner_admin_id' => $otherOwner->id,
+            'article_id' => $otherArticle->id,
+            'published_url' => 'https://news.example.com/view?id=99',
+        ])->save();
+        $publication->replicate()->fill([
+            'status' => 'publishing',
+            'published_url' => 'https://news.example.com/view?id=5',
+        ])->save();
+
+        $run = BrandDiagnosisRun::query()->create([
+            'site_id' => $site->id,
+            'owner_admin_id' => $owner->id,
+            'admin_id' => $owner->id,
+            'brand_name' => '自有作品品牌',
+            'platforms' => ['yuanbao', 'doubao', 'qianwen'],
+            'status' => 'completed',
+            'completed_at' => now(),
+        ]);
+        $scope = ['site_id' => $site->id, 'owner_admin_id' => $owner->id, 'run_id' => $run->id];
+        $question = $run->questions()->create($scope + ['question' => '品牌有哪些已发布作品？', 'status' => 'completed', 'sort_order' => 1]);
+        $answer = $question->results()->create($scope + ['platform' => 'yuanbao', 'answer' => '这篇作品有公开报道[1]。', 'status' => 'success', 'checked_at' => now()]);
+        $official = $question->results()->create($scope + ['platform' => 'doubao', 'answer' => '官网发布了这篇文章。', 'status' => 'success', 'checked_at' => now()->subMinute()]);
+        $searchOnly = $question->results()->create($scope + ['platform' => 'qianwen', 'answer' => '没有引用公开报道。', 'status' => 'success', 'checked_at' => now()]);
+
+        $sources = [
+            ['https://news.example.com/view?id=42&utm_source=web#section', 'web_search_result', 1],
+            ['https://news.example.com/view?id=42', 'url_citation', null],
+            ['https://news.example.com/view?id=43', 'url_citation', null],
+            ['https://news.example.com/view?id=99', 'url_citation', null],
+            ['https://news.example.com/view?id=5', 'url_citation', null],
+        ];
+        foreach ($sources as [$url, $type, $index]) {
+            $answer->sources()->create($scope + ['question_id' => $question->id, 'platform' => 'yuanbao', 'url' => $url, 'source_type' => $type, 'meta' => ['index' => $index]]);
+        }
+        $official->sources()->create($scope + ['question_id' => $question->id, 'platform' => 'doubao', 'url' => 'https://'.$site->domain.'/article/'.$article->slug, 'source_type' => 'url_citation']);
+        $searchOnly->sources()->create($scope + ['question_id' => $question->id, 'platform' => 'qianwen', 'url' => $publication->published_url, 'source_type' => 'web_search_result', 'meta' => ['index' => 1]]);
+
+        $token = $this->applicationToken($owner, $site, ['citations:read']);
+        $headers = ['Authorization' => 'Bearer '.$token];
+        $endpoint = '/api/v1/open-platform/citations?run_id='.$run->id;
+
+        $this->getJson($endpoint, $headers)
+            ->assertOk()
+            ->assertJsonCount(2, 'data.items')
+            ->assertJsonPath('data.summary.citation_count', 2)
+            ->assertJsonPath('data.summary.article_count', 1)
+            ->assertJsonPath('data.summary.platform_count', 2)
+            ->assertJsonPath('data.items.0.article_id', (int) $article->id)
+            ->assertJsonPath('data.items.0.article_citation_count', 2)
+            ->assertJsonPath('data.items.0.question_id', (int) $question->id)
+            ->assertJsonPath('data.items.0.result_id', (int) $answer->id)
+            ->assertJsonPath('data.items.0.question', $question->question)
+            ->assertJsonPath('data.items.0.answer', $answer->answer)
+            ->assertJsonPath('data.items.0.publication_url', $publication->published_url)
+            ->assertJsonPath('data.items.0.citation_index', 1)
+            ->assertJsonPath('data.items.1.category', '自有官网');
+
+        $this->getJson($endpoint.'&platform=qianwen', $headers)
+            ->assertOk()
+            ->assertJsonCount(0, 'data.items')
+            ->assertJsonPath('data.summary.citation_count', 0);
     }
 
     /**
