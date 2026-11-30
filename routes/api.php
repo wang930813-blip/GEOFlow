@@ -147,6 +147,8 @@ Route::prefix('v1')
                     ->middleware('open-platform.scope:conversations:read');
                 Route::get('citations', [OpenPlatformDataController::class, 'citations'])
                     ->middleware('open-platform.scope:citations:read');
+                Route::get('media-submissions', [OpenPlatformDataController::class, 'mediaSubmissions'])
+                    ->middleware('open-platform.scope:media-submissions:read');
             });
 
         Route::middleware(['throttle:machine-api', 'brand-diagnosis.api-key'])->group(function (): void {

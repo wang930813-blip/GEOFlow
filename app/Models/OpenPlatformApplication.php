@@ -7,7 +7,7 @@
  *
  * @Time: 12:11:31
  *
- * @UpdateTime: 2026-11-20 10:41:07
+ * @UpdateTime: 2026-11-30 09:35:37
  *
  * @Author: cdkay
  *
@@ -38,6 +38,7 @@ final class OpenPlatformApplication extends Model
         'sources:read',
         'conversations:read',
         'citations:read',
+        'media-submissions:read',
     ];
 
     protected $hidden = [

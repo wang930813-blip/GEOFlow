@@ -7,7 +7,7 @@
  *
  * @Time: 12:11:31
  *
- * @UpdateTime: 2026-11-21 10:20:09
+ * @UpdateTime: 2026-11-30 10:04:58
  *
  * @Author: cdkay
  *
@@ -15,7 +15,7 @@
  *
  * @File： OpenPlatformDataController.php
  *
- * @Description: 向授权应用提供当前站点范围内的报告、诊断记录、平台字典和问题数据。
+ * @Description: 向授权应用提供当前站点范围内的监测数据和媒资投稿记录。
  */
 
 namespace App\Http\Controllers\Api\V1;
@@ -25,6 +25,7 @@ use App\Models\Admin;
 use App\Models\BrandDiagnosisQuestion;
 use App\Models\BrandDiagnosisResult;
 use App\Models\BrandDiagnosisRun;
+use App\Models\MediaSubmission;
 use App\Models\OpenPlatformApplication;
 use App\Models\Site;
 use App\Services\BrandDiagnosis\BrandDiagnosisPlatform;
@@ -33,6 +34,7 @@ use App\Support\CurrentSite;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 final class OpenPlatformDataController extends BaseApiController
@@ -251,6 +253,80 @@ final class OpenPlatformDataController extends BaseApiController
             'filters' => $dashboard['filters'] ?? [],
             'diagnosis' => $this->diagnosisMetadata($diagnosis),
             'items' => $diagnosis['citations'] ?? [],
+        ]);
+    }
+
+    /**
+     * 投稿文章
+     * 按投稿订单返回应用所属账号和站点的文章标题、摘要、投放状态及媒体发布地址。
+     * @Url [GET] /api/v1/open-platform/media-submissions
+     *      登录 是
+     *
+     *      分页参数：
+     *      page     integer 可选 页码，默认 1
+     *      per_page integer 可选 每页条数，默认 20，最大 100
+     *
+     *      筛选参数：
+     *      status   string  可选 投稿状态，未传时返回全部状态
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 09:35:37
+     * @UpdateTime: 2026-11-30 10:04:58
+     *
+     * @Return JsonResponse 投稿文章及分页信息，缺少有效发布地址时 url 为 null
+     * @Throws ApiException|ValidationException 应用未授权或请求参数无效
+     */
+    public function mediaSubmissions(Request $request, CurrentSite $currentSite): JsonResponse
+    {
+        [$application, , $site] = $this->openPlatformContext($request, $currentSite);
+        $filters = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1', 'max:1000000'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'status' => ['sometimes', 'nullable', 'string', 'in:queued,submitting,submitted,publishing,published,failed,rejected,cancelled,appealing'],
+        ]);
+        $siteId = (int) $site->id;
+        $ownerId = (int) $application->owner_admin_id;
+        $status = $filters['status'] ?? null;
+
+        // 投稿订单和关联文章分别校验归属，历史快照可独立提供标题和摘要。
+        $paginator = MediaSubmission::query()
+            ->withoutGlobalScopes(['current_site', 'admin_owner'])
+            ->where('site_id', $siteId)
+            ->where('owner_admin_id', $ownerId)
+            ->when($status !== null, fn (Builder $query): Builder => $query->where('status', $status))
+            ->with(['article' => fn ($query) => $query->withoutGlobalScopes(['current_site', 'admin_owner'])
+                ->where('site_id', $siteId)
+                ->where('owner_admin_id', $ownerId)
+                ->select(['id', 'title', 'excerpt'])])
+            ->orderByDesc('id')
+            ->paginate((int) ($filters['per_page'] ?? 20), [
+                'id', 'article_id', 'title_snapshot', 'content_snapshot', 'status', 'published_url',
+            ], 'page', (int) ($filters['page'] ?? 1));
+
+        return $this->success($request, [
+            'items' => $paginator->getCollection()->map(function (MediaSubmission $submission): array {
+                $url = trim((string) $submission->published_url);
+                $summary = trim((string) $submission->article?->excerpt);
+                $summary = $summary !== '' ? $summary : (string) $submission->content_snapshot;
+                $summary = preg_replace('~</(?:p|div|li|h[1-6]|blockquote)>|<br\s*/?>~i', ' ', $summary) ?? $summary;
+                $summary = Str::squish(html_entity_decode(strip_tags($summary), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+
+                return [
+                    'id' => (int) $submission->id,
+                    'article_id' => (int) $submission->article_id,
+                    'title' => trim((string) $submission->title_snapshot) ?: (string) $submission->article?->title,
+                    'summary' => mb_substr($summary, 0, 200, 'UTF-8'),
+                    'status' => (string) $submission->status,
+                    'status_label' => $submission->status === 'queued' ? '待提交' : $submission->statusLabel(),
+                    'url' => Str::isUrl($url, ['http', 'https']) ? $url : null,
+                ];
+            })->values()->all(),
+            'pagination' => [
+                'page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'total_pages' => $paginator->lastPage(),
+            ],
         ]);
     }
 

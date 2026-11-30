@@ -1,0 +1,221 @@
+<?php
+
+/**
+ * Created by Codex.
+ * @Date: 2026-11-30
+ * @Time: 09:39:19
+ * @Author: cdkay
+ * @Email: network@iyuanma.net
+ *
+ * @File： OpenPlatformMediaSubmissionsTest.php
+ * @Description: 验证开放平台投稿文章查询的授权、账号隔离、分页和历史快照回退。
+ */
+
+namespace Tests\Feature;
+
+use App\Models\Admin;
+use App\Models\Article;
+use App\Models\Author;
+use App\Models\Category;
+use App\Models\MediaResource;
+use App\Models\MediaSubmission;
+use App\Models\OpenPlatformApplication;
+use App\Models\Site;
+use App\Services\OpenPlatform\OpenPlatformCredentialService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class OpenPlatformMediaSubmissionsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const ENDPOINT = '/api/v1/open-platform/media-submissions';
+
+    /**
+     * @Name: 验证投稿文章查询
+     * @Description: 校验媒体订单逐笔返回、状态分页、代投订单归属，以及关联文章越权时的摘要回退。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 09:39:19
+     * @UpdateTime: 2026-11-30 09:39:19
+     * @Return: void
+     */
+    public function test_authorized_application_only_reads_its_own_site_submissions(): void
+    {
+        [$owner, $site] = $this->createSite('投稿账号');
+        [$otherOwner, $otherSite] = $this->createSite('其他账号');
+        $article = $this->createArticle($site, $owner, '保存的文章摘要');
+        $otherArticle = $this->createArticle($otherSite, $otherOwner, '其他账号的文章摘要');
+        $resource = MediaResource::query()->create([
+            'source_type' => MediaResource::SOURCE_WEBSITE,
+            'external_resource_id' => 'open-platform-resource',
+            'title' => '媒体资源',
+            'status' => 'active',
+        ]);
+        $submission = MediaSubmission::query()->create([
+            'site_id' => $site->id,
+            'owner_admin_id' => $owner->id,
+            'submitted_by_admin_id' => $otherOwner->id,
+            'article_id' => $article->id,
+            'media_resource_id' => $resource->id,
+            'source_type' => $resource->source_type,
+            'title_snapshot' => '投稿时的标题',
+            'content_snapshot' => '<p>投稿时的正文</p>',
+            'status' => 'published',
+            'published_url' => 'https://news.example.com/1',
+        ]);
+        $pending = $submission->replicate()->fill([
+            'status' => 'publishing',
+            'published_url' => '',
+        ]);
+        $pending->save();
+        $legacy = $submission->replicate()->fill([
+            'article_id' => $otherArticle->id,
+            'content_snapshot' => '<p>第一段</p><p>第二段 &amp; 内容</p>',
+            'status' => 'rejected',
+            'published_url' => '',
+        ]);
+        $legacy->save();
+        $submission->replicate()->fill(['owner_admin_id' => $otherOwner->id])->save();
+        $submission->replicate()->fill(['site_id' => $otherSite->id])->save();
+
+        $token = $this->applicationToken($owner, $site, ['media-submissions:read']);
+
+        $this->getJson(self::ENDPOINT.'?per_page=1', ['Authorization' => 'Bearer '.$token])
+            ->assertOk()
+            ->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.items.0.id', (int) $legacy->id)
+            ->assertJsonPath('data.items.0.summary', '第一段 第二段 & 内容')
+            ->assertJsonPath('data.items.0.url', null)
+            ->assertJsonPath('data.pagination.total', 3)
+            ->assertJsonPath('data.pagination.total_pages', 3);
+
+        $this->getJson(self::ENDPOINT.'?page=2&per_page=1', ['Authorization' => 'Bearer '.$token])
+            ->assertOk()
+            ->assertJsonPath('data.items.0.id', (int) $pending->id)
+            ->assertJsonPath('data.items.0.article_id', (int) $article->id)
+            ->assertJsonPath('data.items.0.status', 'publishing')
+            ->assertJsonPath('data.items.0.url', null);
+
+        $this->getJson(self::ENDPOINT.'?status=published', ['Authorization' => 'Bearer '.$token])
+            ->assertOk()
+            ->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.items.0.id', (int) $submission->id)
+            ->assertJsonPath('data.items.0.title', '投稿时的标题')
+            ->assertJsonPath('data.items.0.summary', '保存的文章摘要')
+            ->assertJsonPath('data.items.0.status', 'published')
+            ->assertJsonPath('data.items.0.status_label', '已发布')
+            ->assertJsonPath('data.items.0.url', 'https://news.example.com/1');
+
+        $this->getJson(self::ENDPOINT.'?per_page=101&status=unknown', ['Authorization' => 'Bearer '.$token])
+            ->assertUnprocessable();
+    }
+
+    /**
+     * @Name: 验证投稿文章权限
+     * @Description: 缺少访问令牌时拒绝请求，有效应用缺少投稿文章权限时返回禁止访问。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 09:39:19
+     * @UpdateTime: 2026-11-30 09:39:19
+     * @Return: void
+     */
+    public function test_media_submissions_require_an_open_platform_token_and_scope(): void
+    {
+        $this->getJson(self::ENDPOINT)->assertUnauthorized();
+
+        [$owner, $site] = $this->createSite('受限账号');
+        $token = $this->applicationToken($owner, $site, ['reports:read']);
+
+        $this->getJson(self::ENDPOINT, ['Authorization' => 'Bearer '.$token])
+            ->assertForbidden()
+            ->assertJsonPath('error.code', 'insufficient_scope');
+    }
+
+    /**
+     * @Name: createSite
+     * @Description: 建立独立的应用账号及可用站点。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 09:39:19
+     * @UpdateTime: 2026-11-30 09:39:19
+     * @Param: string $name 账号显示名称
+     * @Return: array{Admin,Site} 站点所有者与站点
+     */
+    private function createSite(string $name): array
+    {
+        $slug = Str::lower(Str::random(12));
+        $admin = Admin::query()->create([
+            'username' => $slug,
+            'display_name' => $name,
+            'email' => $slug.'@example.com',
+            'password' => Str::random(32),
+            'status' => 'active',
+        ]);
+        $site = Site::query()->create([
+            'owner_admin_id' => $admin->id,
+            'name' => $name,
+            'domain' => $slug.'.example.com',
+            'status' => 'active',
+        ]);
+
+        return [$admin, $site];
+    }
+
+    /**
+     * @Name: createArticle
+     * @Description: 创建带指定摘要及归属的站点文章。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 09:39:19
+     * @UpdateTime: 2026-11-30 09:39:19
+     * @Param: Site $site 文章所在站点
+     * @Param: Admin $owner 文章所有者
+     * @Param: string $excerpt 文章摘要
+     * @Return: Article 投稿关联文章
+     */
+    private function createArticle(Site $site, Admin $owner, string $excerpt): Article
+    {
+        $category = Category::query()->create(['site_id' => $site->id, 'name' => '媒资', 'slug' => Str::random(12)]);
+        $author = Author::query()->create(['site_id' => $site->id, 'name' => '运营', 'slug' => Str::random(12)]);
+
+        return Article::query()->create([
+            'site_id' => $site->id,
+            'owner_admin_id' => $owner->id,
+            'category_id' => $category->id,
+            'author_id' => $author->id,
+            'title' => '调整后的文章标题',
+            'slug' => Str::random(12),
+            'excerpt' => $excerpt,
+            'content' => '<p>当前文章内容</p>',
+        ]);
+    }
+
+    /**
+     * @Name: applicationToken
+     * @Description: 通过公开鉴权路由换取指定权限范围的访问令牌。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 09:39:19
+     * @UpdateTime: 2026-11-30 09:39:19
+     * @Param: Admin $owner 应用所有者
+     * @Param: Site $site 应用绑定站点
+     * @Param: list<string> $scopes 应用权限范围
+     * @Return: string 开放平台访问令牌
+     */
+    private function applicationToken(Admin $owner, Site $site, array $scopes): string
+    {
+        $credentials = app(OpenPlatformCredentialService::class)->createClientCredentials();
+        OpenPlatformApplication::query()->create([
+            'site_id' => $site->id,
+            'owner_admin_id' => $owner->id,
+            'created_by_admin_id' => $owner->id,
+            'name' => '投稿数据读取应用',
+            'client_id' => $credentials['client_id'],
+            'client_secret_hash' => $credentials['client_secret_hash'],
+            'scopes' => $scopes,
+            'is_active' => true,
+        ]);
+
+        return (string) $this->postJson('/api/v1/open-platform/auth/token', [
+            'client_id' => $credentials['client_id'],
+            'client_secret' => $credentials['client_secret'],
+        ])->assertOk()->json('data.access_token');
+    }
+}
