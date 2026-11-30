@@ -7,7 +7,7 @@
  *
  * @Time: 12:11:31
  *
- * @UpdateTime: 2026-11-30 10:04:58
+ * @UpdateTime: 2026-11-30 14:54:12
  *
  * @Author: cdkay
  *
@@ -41,7 +41,7 @@ final class OpenPlatformDataController extends BaseApiController
 {
     /**
      * 报告数据
-     * 返回与新版监测中心报告导出相同筛选范围内的摘要、平台、问题、来源、对话及作品引用数据。每条对话的正文和来源数组分别返回。
+     * 返回与新版监测中心报告导出相同筛选范围内的报告数据，包括逐题提及、前三推荐、首位推荐和正面率。
      *
      * @Url [GET] /api/v1/open-platform/report
      *      登录 是
@@ -57,7 +57,7 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @CreateTime: 2026-11-19 12:11:31
      *
-     * @UpdateTime: 2026-11-26 17:33:08
+     * @UpdateTime: 2026-11-30 14:54:12
      *
      * @Return JsonResponse 筛选条件、诊断记录摘要和完整报告明细
      *
@@ -79,7 +79,7 @@ final class OpenPlatformDataController extends BaseApiController
 
     /**
      * 提及率与排名
-     * 返回当前筛选范围内的品牌提及摘要、平台表现、问题排名及推荐率分析。
+     * 返回当前筛选范围内的品牌提及摘要、平台表现、逐题指标及推荐率分析。
      * @Url [GET] /api/v1/open-platform/mentions
      *      登录 是
      *      run_id integer 可选 诊断记录编号；未传时使用日期范围内最新的已完成记录
@@ -90,7 +90,7 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-11-21 10:20:09
+     * @UpdateTime: 2026-11-30 14:54:12
      *
      * @Return JsonResponse 筛选条件、诊断摘要、平台提及率、问题排名及推荐率分析
      * @Throws ApiException|ValidationException 令牌权限不足、记录越权或筛选参数无效

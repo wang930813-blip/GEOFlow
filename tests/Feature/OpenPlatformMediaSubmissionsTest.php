@@ -4,6 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
+ * @UpdateTime: 2026-11-30 14:56:23
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -227,6 +228,109 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             ->assertOk()
             ->assertJsonCount(0, 'data.items')
             ->assertJsonPath('data.summary.citation_count', 0);
+    }
+
+    /**
+     * @Name: 验证逐题指标
+     * @Description: 校验逐题提及、推荐和情感计数，覆盖历史回答、平台筛选、零命中及无样本结果。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 14:56:23
+     * @UpdateTime: 2026-11-30 14:56:23
+     * @Return: void 无返回值
+     * @Throws: 无
+     */
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function open_platform_returns_question_metric_counts_and_rates(): void
+    {
+        [$owner, $site] = $this->createSite('逐题指标账号');
+        $run = BrandDiagnosisRun::query()->create([
+            'site_id' => $site->id,
+            'owner_admin_id' => $owner->id,
+            'admin_id' => $owner->id,
+            'brand_name' => '清川科技',
+            'platforms' => ['doubao', 'qianwen', 'deepseek', 'wenxin', 'yuanbao'],
+            'status' => 'completed',
+            'completed_at' => now(),
+        ]);
+        $scope = ['site_id' => $site->id, 'owner_admin_id' => $owner->id, 'run_id' => $run->id];
+        $question = $run->questions()->create($scope + ['question' => '有哪些品牌值得推荐？', 'status' => 'completed', 'sort_order' => 1]);
+        $emptyQuestion = $run->questions()->create($scope + ['question' => '各品牌分别适用于哪些场景？', 'status' => 'completed', 'sort_order' => 2]);
+
+        // 排名和情感优先采用结构化目标品牌记录，历史记录可读取回答上的字段。
+        $answers = [
+            'doubao' => [false, 5, 'negative'],
+            'qianwen' => [true, 3, 'neutral'],
+            'deepseek' => [true, 4, 'negative'],
+            'wenxin' => [false, 1, 'positive'],
+            'yuanbao' => [true, 0, 'unknown'],
+        ];
+        foreach ($answers as $platform => [$mentioned, $rank, $sentiment]) {
+            $result = $question->results()->create($scope + [
+                'platform' => $platform,
+                'status' => 'success',
+                'brand_mentioned' => $mentioned,
+                'mention_rank' => $rank,
+                'sentiment' => $sentiment,
+            ]);
+            if ($platform === 'doubao') {
+                $result->brandMentions()->createMany([
+                    $scope + ['question_id' => $question->id, 'platform' => $platform, 'brand_name' => '清川科技', 'is_target_brand' => true, 'mention_rank' => 1, 'sentiment' => 'positive'],
+                    $scope + ['question_id' => $question->id, 'platform' => $platform, 'brand_name' => '清川', 'is_target_brand' => true, 'mention_rank' => 2, 'sentiment' => 'positive'],
+                ]);
+            }
+        }
+        $emptyQuestion->results()->create($scope + [
+            'platform' => 'doubao', 'status' => 'failed', 'brand_mentioned' => true, 'mention_rank' => 1, 'sentiment' => 'positive',
+        ]);
+
+        $headers = ['Authorization' => 'Bearer '.$this->applicationToken($owner, $site, ['reports:read', 'mentions:read'])];
+        $reportPath = '/api/v1/open-platform/report?run_id='.$run->id;
+        $expected = [
+            'id' => $question->id,
+            'result_count' => 5,
+            'mention_count' => 4,
+            'mention_rate' => 80,
+            'top1_count' => 1,
+            'top1_rate' => 20,
+            'top3_count' => 2,
+            'top3_rate' => 40,
+            'positive_count' => 1,
+            'sentiment_sample_count' => 3,
+            'positive_rate' => 33.3,
+        ];
+
+        $this->getJson($reportPath, $headers)
+            ->assertOk()
+            ->assertJsonPath('data.report.questions.0.platform_rates.doubao', 100)
+            ->assertJson(['data' => ['report' => ['questions' => [
+                $expected,
+                [
+                    'id' => $emptyQuestion->id,
+                    'result_count' => 0,
+                    'mention_count' => 0,
+                    'mention_rate' => 0,
+                    'top1_count' => 0,
+                    'top1_rate' => null,
+                    'top3_count' => 0,
+                    'top3_rate' => null,
+                    'positive_count' => 0,
+                    'sentiment_sample_count' => 0,
+                    'positive_rate' => null,
+                ],
+            ]]]]);
+
+        $this->getJson($reportPath.'&platform=deepseek&question_id='.$question->id, $headers)
+            ->assertOk()
+            ->assertJsonCount(1, 'data.report.questions')
+            ->assertJsonPath('data.report.questions.0.result_count', 1)
+            ->assertJsonPath('data.report.questions.0.top1_rate', 0)
+            ->assertJsonPath('data.report.questions.0.top3_rate', 0)
+            ->assertJsonPath('data.report.questions.0.sentiment_sample_count', 1)
+            ->assertJsonPath('data.report.questions.0.positive_rate', 0);
+
+        $this->getJson('/api/v1/open-platform/mentions?run_id='.$run->id, $headers)
+            ->assertOk()
+            ->assertJson(['data' => ['questions' => [$expected]]]);
     }
 
     /**

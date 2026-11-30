@@ -7,6 +7,8 @@
  *
  * @Time: 17:55:45
  *
+ * @UpdateTime: 2026-11-30 14:55:41
+ *
  * @Author: cdkay
  *
  * @Email: network@iyuanma.net
@@ -18,6 +20,7 @@
 
 namespace App\Services\BrandDiagnosis;
 
+use App\Models\BrandDiagnosisBrandMention;
 use App\Models\BrandDiagnosisResult;
 use App\Models\BrandDiagnosisRun;
 use Illuminate\Support\Collection;
@@ -104,17 +107,81 @@ final class BrandDiagnosisReportAnalytics
     }
 
     /**
-     * @return array<string,mixed>
+     * @Name: questionMetrics
+     * @Description: 按单个问题的成功回答统计目标品牌提及、推荐位次和正面评价，分母为零时返回空比例。
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 14:54:12
+     * @UpdateTime: 2026-11-30 14:54:12
+     *
+     * @Param: Collection<int,BrandDiagnosisResult> $successfulResults 已按平台筛选、且已加载品牌提及的成功回答
+     * @Return: array<string,int|float|null> 问题指标的计数与百分比
+     * @Throws: 无
+     */
+    public function questionMetrics(Collection $successfulResults): array
+    {
+        $mentionCount = $top1Count = $top3Count = $positiveCount = $sentimentSampleCount = 0;
+        $sentimentValues = ['positive', 'neutral', 'negative'];
+
+        foreach ($successfulResults as $result) {
+            // 每条成功回答最多计入一次，兼容没有结构化提及记录的历史回答。
+            $targetMentions = $result->brandMentions->where('is_target_brand', true);
+            if ($targetMentions->isEmpty() && ! $result->brand_mentioned) {
+                continue;
+            }
+
+            $mentionCount++;
+            $rank = $this->targetRank($result, $targetMentions);
+            if ($rank !== null && $rank <= 3) {
+                $top3Count++;
+                if ($rank === 1) {
+                    $top1Count++;
+                }
+            }
+
+            // 只采用目标品牌的情感，排除未提及品牌及无法识别情感的回答。
+            $targetMention = $targetMentions->first(
+                static fn (BrandDiagnosisBrandMention $mention): bool => in_array($mention->sentiment, $sentimentValues, true)
+            );
+            $sentiment = $targetMention?->sentiment ?? $result->sentiment;
+            if (in_array($sentiment, $sentimentValues, true)) {
+                $sentimentSampleCount++;
+                if ($sentiment === 'positive') {
+                    $positiveCount++;
+                }
+            }
+        }
+
+        $answerCount = $successfulResults->count();
+
+        return [
+            'mention_count' => $mentionCount,
+            'top1_count' => $top1Count,
+            'top1_rate' => $answerCount > 0 ? $this->rate($top1Count, $answerCount) : null,
+            'top3_count' => $top3Count,
+            'top3_rate' => $answerCount > 0 ? $this->rate($top3Count, $answerCount) : null,
+            'positive_count' => $positiveCount,
+            'sentiment_sample_count' => $sentimentSampleCount,
+            'positive_rate' => $sentimentSampleCount > 0 ? $this->rate($positiveCount, $sentimentSampleCount) : null,
+        ];
+    }
+
+    /**
+     * @Name: sample
+     * @Description: 将单条诊断回答转换为报告聚合使用的指标样本。
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-11-20 17:55:45
+     * @UpdateTime: 2026-11-30 14:54:12
+     *
+     * @Param: object $question 回答所属诊断问题
+     * @Param: BrandDiagnosisResult $result 已加载品牌提及与引用来源的成功回答
+     * @Return: array<string,mixed> 报告统计样本
+     * @Throws: 无
      */
     private function sample(object $question, BrandDiagnosisResult $result): array
     {
         $targetMentions = $result->brandMentions->where('is_target_brand', true);
-        $targetRanks = $targetMentions
-            ->pluck('mention_rank')
-            ->map(static fn (mixed $rank): int => (int) $rank)
-            ->filter(static fn (int $rank): bool => $rank > 0);
-        $resultRank = (int) $result->mention_rank;
-        $rank = $targetRanks->isNotEmpty() ? (int) $targetRanks->min() : ($resultRank > 0 ? $resultRank : null);
         $sourceDomains = $result->sources
             ->map(fn ($source): string => $this->sourceDomain((string) $source->domain, (string) $source->url))
             ->filter()
@@ -131,10 +198,34 @@ final class BrandDiagnosisReportAnalytics
             ) ?: '未分类',
             'platform' => (string) $result->platform,
             'target_mentioned' => $targetMentions->isNotEmpty() || (bool) $result->brand_mentioned,
-            'target_rank' => $rank,
+            'target_rank' => $this->targetRank($result, $targetMentions),
             'competitors' => $this->sampleCompetitors($result),
             'source_domains' => $sourceDomains,
         ];
+    }
+
+    /**
+     * @Name: targetRank
+     * @Description: 优先采用目标品牌提及中的最佳有效位次，缺少位次时读取历史回答所存位次。
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 14:54:12
+     * @UpdateTime: 2026-11-30 14:54:12
+     *
+     * @Param: BrandDiagnosisResult $result 诊断回答
+     * @Param: Collection<int,BrandDiagnosisBrandMention> $targetMentions 该回答中目标品牌的提及记录
+     * @Return: int|null 目标品牌的正整数位次或空值
+     * @Throws: 无
+     */
+    private function targetRank(BrandDiagnosisResult $result, Collection $targetMentions): ?int
+    {
+        $targetRanks = $targetMentions
+            ->pluck('mention_rank')
+            ->map(static fn (mixed $rank): int => (int) $rank)
+            ->filter(static fn (int $rank): bool => $rank > 0);
+        $resultRank = (int) $result->mention_rank;
+
+        return $targetRanks->isNotEmpty() ? (int) $targetRanks->min() : ($resultRank > 0 ? $resultRank : null);
     }
 
     /**

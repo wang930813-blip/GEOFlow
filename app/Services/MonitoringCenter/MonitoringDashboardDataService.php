@@ -7,6 +7,8 @@
  *
  * @Time: 17:37:32
  *
+ * @UpdateTime: 2026-11-30 14:55:41
+ *
  * @Author: cdkay
  *
  * @Email: network@iyuanma.net
@@ -502,13 +504,14 @@ final class MonitoringDashboardDataService
     }
 
     /**
-     * 输出当前筛选的问题及所选平台回答状态。
+     * @Name: questions
+     * @Description: 输出筛选后的问题、平台提及率以及按成功回答统计的提及、推荐和正面评价指标。
      *
      * @Author: cdkay
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-11-03 14:59:24
+     * @UpdateTime: 2026-11-30 14:54:12
      *
      * @Param: Collection<int,BrandDiagnosisQuestion> $questions 当前诊断的问题
      *
@@ -525,14 +528,7 @@ final class MonitoringDashboardDataService
                 ->when($platformKey !== '', fn (Collection $items): Collection => $items
                     ->filter(fn (BrandDiagnosisResult $result): bool => $this->platformKey((string) $result->platform) === $platformKey));
             $successfulResults = $results->where('status', 'success');
-            $mentionedResultIds = $successfulResults
-                ->filter(function (BrandDiagnosisResult $result): bool {
-                    $targetMentions = $result->brandMentions->where('is_target_brand', true);
-
-                    return $targetMentions->isNotEmpty() || (bool) $result->brand_mentioned;
-                })
-                ->pluck('id')
-                ->all();
+            $metrics = $this->diagnosisAnalytics->questionMetrics($successfulResults);
             $platformRates = $successfulResults
                 ->groupBy(fn (BrandDiagnosisResult $result): string => $this->platformKey((string) $result->platform))
                 ->map(function (Collection $platformResults): int {
@@ -556,9 +552,10 @@ final class MonitoringDashboardDataService
                 'status' => (string) $question->status,
                 'result_count' => $successfulResults->count(),
                 'mention_rate' => $successfulResults->isNotEmpty()
-                    ? (int) round(count($mentionedResultIds) * 100 / $successfulResults->count())
+                    ? (int) round($metrics['mention_count'] * 100 / $successfulResults->count())
                     : 0,
                 'platform_rates' => $platformRates,
+                ...$metrics,
             ];
         })->values()->all();
     }
