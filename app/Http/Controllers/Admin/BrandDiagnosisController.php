@@ -524,7 +524,15 @@ class BrandDiagnosisController extends Controller
     }
 
     /**
-     * @return array<string,mixed>
+     * @Name: diagnosisRunRelations
+     * @Description: 加载诊断列表和报告使用的关联字段，避免把原始模型响应和快照载入页面请求。
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-11-30 17:40:15
+     * @UpdateTime: 2026-11-30 17:44:13
+     *
+     * @Return: array<string,mixed> 查询诊断详情时使用的关联配置
+     * @Throws: 无
      */
     private function diagnosisRunRelations(): array
     {
@@ -535,6 +543,10 @@ class BrandDiagnosisController extends Controller
                 ->with([
                     'results' => fn ($query) => $query
                         ->withoutGlobalScope('current_site')
+                        ->select([
+                            'id', 'question_id', 'platform', 'status', 'answer', 'mention_rank',
+                            'error_message', 'snapshot_token', 'official_share_url',
+                        ])
                         ->with([
                             'sources' => fn ($query) => $query->withoutGlobalScope('current_site'),
                             'brandMentions' => fn ($query) => $query->withoutGlobalScope('current_site'),
@@ -1069,8 +1081,8 @@ class BrandDiagnosisController extends Controller
      *     mention_count:list<array{brand:string,count:int,is_target_brand:bool}>,
      *     average_rank:list<array{brand:string,rate:int,rank:string,rank_value:float,is_target_brand:bool}>
      *   },
-     *   sources:list<array{platform:string,platform_key:string,category:string,title:string,questions:int,models:string,icon:string,url:string}>,
-     *   conversations:list<array{question:string,platform:string,platform_key:string,brands:list<string>,visible_brands:list<string>,hidden_brand_count:int,answer:string,status:string,sources:list<array{title:string,url:string,domain:string,type:string}>}>
+     *   sources?:list<array{platform:string,platform_key:string,category:string,title:string,questions:int,models:string,icon:string,url:string}>,
+     *   conversations?:list<array{question:string,platform:string,platform_key:string,brands:list<string>,visible_brands:list<string>,hidden_brand_count:int,answer:string,status:string,sources:list<array{title:string,url:string,domain:string,type:string}>}>
      * }>
      */
     private function recordPlatformData(BrandDiagnosisRun $run): array
@@ -1097,8 +1109,6 @@ class BrandDiagnosisController extends Controller
                 'metrics' => $this->platformMetrics($run, $platform),
                 'analytics' => $this->reportAnalytics->summarize($run, $platform),
                 'rankings' => $this->brandRankings($run, $platform),
-                'sources' => $this->sourceRows($run, $platform),
-                'conversations' => $this->conversationRows($run, $platform),
             ];
         }
 
@@ -1194,10 +1204,9 @@ class BrandDiagnosisController extends Controller
     /**
      * @return list<array{platform:string,platform_key:string,category:string,title:string,questions:int,models:string,icon:string,logo:string,url:string}>
      */
-    private function sourceRows(BrandDiagnosisRun $run, ?string $platform = null): array
+    private function sourceRows(BrandDiagnosisRun $run): array
     {
         return $run->sources
-            ->when($platform !== null, fn (Collection $sources): Collection => $sources->where('platform', $platform))
             ->filter(static fn ($source): bool => trim((string) $source->url) !== '')
             ->groupBy(fn ($source): string => $this->sourceGroupKey((string) $source->platform, (string) $source->url, (string) ($source->title ?: $source->id)))
             ->map(function (Collection $group): array {
@@ -1228,12 +1237,11 @@ class BrandDiagnosisController extends Controller
     /**
      * @return list<array{question:string,platform:string,platform_key:string,platform_logo:string,brands:list<string>,visible_brands:list<string>,hidden_brand_count:int,answer:string,status:string,sources:list<array{title:string,url:string,domain:string,type:string}>}>
      */
-    private function conversationRows(BrandDiagnosisRun $run, ?string $platform = null): array
+    private function conversationRows(BrandDiagnosisRun $run): array
     {
         return $run->questions
-            ->flatMap(function ($question) use ($platform): Collection {
+            ->flatMap(function ($question): Collection {
                 return $question->results
-                    ->when($platform !== null, fn (Collection $results): Collection => $results->where('platform', $platform))
                     ->map(function ($result) use ($question): array {
                         $brands = $result->brandMentions
                             ->pluck('brand_name')

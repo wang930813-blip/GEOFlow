@@ -269,7 +269,11 @@
                             $recordResultErrors = is_array($record['result_errors'] ?? null) ? $record['result_errors'] : [];
                             $recordHasFailureDetails = $recordErrorMessage !== '' || count($recordResultErrors) > 0;
                             $recordPlatformOptions = $record['platform_options'] ?? [['value' => 'all', 'label' => '全部平台']];
-                            $recordPlatformData = $record['platform_data'] ?? [];
+                            // 平台切换只重绘指标和榜单，对话与来源使用页面中已有的明细。
+                            $recordPlatformData = array_map(
+                                static fn (array $payload): array => \Illuminate\Support\Arr::only($payload, ['metrics', 'rankings']),
+                                $record['platform_data'] ?? [],
+                            );
                             $recordMentionRateRanking = $record['rankings']['mention_rate'] ?? [];
                             $recordMentionCountRanking = $record['rankings']['mention_count'] ?? [];
                             $recordAverageRankings = $record['rankings']['average_rank'] ?? [];
@@ -293,7 +297,7 @@
                             ];
                         @endphp
                         <article class="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm" data-diagnosis-record data-active-platform="all">
-                            <script type="application/json" data-record-platform-data>@json($recordPlatformData)</script>
+                            <script type="application/json" data-record-platform-data>{!! \Illuminate\Support\Js::encode($recordPlatformData, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) !!}</script>
                             <div class="grid gap-4 p-4 lg:grid-cols-[210px_1fr_132px] lg:items-center">
                                 <div class="flex min-w-0 items-center gap-3">
                                     <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-orange-600 text-xs font-bold text-white">{{ mb_substr($record['brand'], 0, 1) }}</span>
@@ -657,7 +661,7 @@
                             <div class="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1" data-conversation-list>
                             @forelse ($recordConversations as $conversation)
                                 <div @class(['hidden' => $loop->index >= $sourceMinPageSize, 'rounded-lg border border-slate-200 bg-slate-50 p-3']) data-conversation-item data-platform-key="{{ $conversation['platform_key'] ?? '' }}">
-                                    <script type="application/json" data-conversation-detail>@json($conversation)</script>
+                                    <script type="application/json" data-conversation-detail>{!! \Illuminate\Support\Js::encode($conversation, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) !!}</script>
                                     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                                         <div class="min-w-0">
                                             <div class="flex flex-wrap items-center gap-2">

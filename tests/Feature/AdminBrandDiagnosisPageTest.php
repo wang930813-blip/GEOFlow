@@ -1692,6 +1692,13 @@ class AdminBrandDiagnosisPageTest extends TestCase
         $this->assertStringContainsString('data-conversation-detail', $html);
         $this->assertStringContainsString('data-conversation-modal', $html);
         $this->assertStringContainsString('"sources"', $html);
+
+        // 平台切换只需要指标和榜单，页面上的对话详情独立保留。
+        $this->assertSame(1, preg_match('~<script type="application/json" data-record-platform-data>(.*?)</script>~s', $html, $platformPayload));
+        $platformData = json_decode($platformPayload[1], true, flags: JSON_THROW_ON_ERROR);
+        foreach ($platformData as $platform) {
+            $this->assertSame(['metrics', 'rankings'], array_keys($platform));
+        }
     }
 
     public function test_brand_diagnosis_record_exposes_qianwen_and_wenxin_platform_filters(): void
