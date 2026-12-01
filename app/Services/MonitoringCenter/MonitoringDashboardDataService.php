@@ -7,7 +7,7 @@
  *
  * @Time: 17:37:32
  *
- * @UpdateTime: 2026-11-30 14:55:41
+ * @UpdateTime: 2026-12-01 10:56:02
  *
  * @Author: cdkay
  *
@@ -607,13 +607,13 @@ final class MonitoringDashboardDataService
     }
 
     /**
-     * 输出当前筛选的问题和平台对应的对话记录，分别返回正文和本条回答的来源。
+     * 输出当前筛选范围内最近 100 条对话，按时间从早到晚排列，正文和引用来源分别返回。
      *
      * @Author: cdkay
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-11-26 17:33:08
+     * @UpdateTime: 2026-12-01 10:56:02
      *
      * @Param: Collection<int,BrandDiagnosisQuestion> $questions 当前诊断的问题
      *
@@ -644,8 +644,9 @@ final class MonitoringDashboardDataService
                 });
             })
             ->sortByDesc('time')
-            ->values()
             ->take(100)
+            ->reverse()
+            ->values()
             ->all();
     }
 

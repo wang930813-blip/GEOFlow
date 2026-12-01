@@ -7,7 +7,7 @@
  *
  * @Time: 12:11:31
  *
- * @UpdateTime: 2026-12-01 10:35:58
+ * @UpdateTime: 2026-12-01 10:56:02
  *
  * @Author: cdkay
  *
@@ -333,10 +333,10 @@ final class OpenPlatformDataController extends BaseApiController
 
     /**
      * @Name: filteredDashboard
-     * @Description: 统一开放平台的授权与筛选，并将当前范围内最近的对话记录按时间从早到晚返回。
+     * @Description: 统一开放平台诊断分析接口的授权范围、筛选校验和站点边界。
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-12-01 10:35:58
+     * @UpdateTime: 2026-12-01 10:56:02
      * @Param: Request $request 当前接口请求
      * @Param: CurrentSite $currentSite 当前站点上下文
      * @Param: MonitoringDashboardDataService $dashboardData 监测中心数据服务
@@ -381,11 +381,6 @@ final class OpenPlatformDataController extends BaseApiController
             if (! $platformExists) {
                 throw new ApiException('diagnosis_platform_not_found', '平台不属于所选诊断记录', 404);
             }
-        }
-
-        if (isset($dashboard['latest_diagnosis']['conversations'])) {
-            // 在选出最近 100 条之后反转顺序。
-            $dashboard['latest_diagnosis']['conversations'] = array_reverse($dashboard['latest_diagnosis']['conversations']);
         }
 
         return $dashboard;

@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
- * @UpdateTime: 2026-12-01 10:36:30
+ * @UpdateTime: 2026-12-01 10:57:36
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -334,25 +334,28 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
     }
 
     /**
-     * @Name: 验证开放平台对话顺序
-     * @Description: 检查报告和对话接口都先选出最近一百条对话，再按时间从早到晚返回。
+     * @Name: 验证报告和监测中心对话顺序
+     * @Description: 检查报告、对话和监测中心接口都先选出最近一百条对话，再按时间从早到晚返回，并验证筛选后可导出 PDF。
      * @Author: cdkay
      * @CreateTime: 2026-12-01 10:36:30
-     * @UpdateTime: 2026-12-01 10:36:30
+     * @UpdateTime: 2026-12-01 10:57:36
      * @Return: void 无返回值
      * @Throws: 无
      */
     #[\PHPUnit\Framework\Attributes\Test]
-    public function open_platform_returns_latest_conversations_in_reverse_order(): void
+    public function monitoring_and_open_platform_return_latest_conversations_in_reverse_order(): void
     {
         [$owner, $site] = $this->createSite('对话排序账号');
+        $password = Str::random(32);
+        $owner->forceFill(['role' => 'direct_admin', 'password' => $password])->save();
+        $site->members()->attach($owner->id, ['role' => 'owner']);
         $latestTime = now()->startOfMinute();
         $run = BrandDiagnosisRun::query()->create([
             'site_id' => $site->id,
             'owner_admin_id' => $owner->id,
             'admin_id' => $owner->id,
             'brand_name' => '清川科技',
-            'platforms' => ['doubao'],
+            'platforms' => ['doubao', 'deepseek'],
             'status' => 'completed',
             'completed_at' => $latestTime,
         ]);
@@ -364,7 +367,7 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
                 'status' => 'completed',
             ]);
             $question->results()->create($identity + [
-                'platform' => 'doubao',
+                'platform' => $minutesAgo < 2 ? 'deepseek' : 'doubao',
                 'status' => 'success',
                 'checked_at' => $latestTime->copy()->subMinutes($minutesAgo),
             ]);
@@ -384,6 +387,19 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             range(99, 0),
         );
         $this->assertSame($expectedTimes, array_column($conversationRows, 'time'));
+
+        $monitorToken = $this->postJson('/api/v1/monitor/auth/login', [
+            'username' => $owner->username,
+            'password' => $password,
+        ])->assertOk()->json('data.token');
+        $monitorHeaders = ['Authorization' => 'Bearer '.$monitorToken];
+        $dashboardRows = $this->getJson('/api/v1/monitor/dashboard'.$query, $monitorHeaders)
+            ->assertOk()->json('data.dashboard.latest_diagnosis.conversations');
+        $this->assertSame($reportRows, $dashboardRows);
+
+        $pdf = $this->get('/api/v1/monitor/report/pdf'.$query.'&platform=deepseek', $monitorHeaders)
+            ->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $pdf->getContent());
     }
 
     /**
