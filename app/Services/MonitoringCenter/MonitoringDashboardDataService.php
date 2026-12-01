@@ -7,7 +7,7 @@
  *
  * @Time: 17:37:32
  *
- * @UpdateTime: 2026-12-01 15:16:01
+ * @UpdateTime: 2026-12-01 15:48:33
  *
  * @Author: cdkay
  *
@@ -254,7 +254,7 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-12-01 15:12:27
+     * @UpdateTime: 2026-12-01 15:48:33
      *
      * @Param: Site|null $site 当前站点
      *
@@ -353,7 +353,14 @@ final class MonitoringDashboardDataService
             ->mapWithKeys(fn (BrandDiagnosisResult $result): array => [
                 $result->id => collect($this->workCitationTracking->confirmedSources($result))->uniqueStrict('key'),
             ]);
-        $sourceDomainMatrix = $this->sourceDomainMatrix($results, $confirmedSources);
+        // 域名明细与主要引用域名共用提及目标品牌的确认引用样本。
+        $brandSources = $results
+            ->filter(fn (BrandDiagnosisResult $result): bool => $confirmedSources->get($result->id)?->isNotEmpty()
+                && $this->diagnosisAnalytics->conversationBrandMetrics($result)['rate'] > 0)
+            ->mapWithKeys(fn (BrandDiagnosisResult $result): array => [
+                $result->id => $confirmedSources->get($result->id),
+            ]);
+        $sourceDomainMatrix = $this->sourceDomainMatrix($results, $brandSources);
 
         return [
             'id' => (int) $run->id,
@@ -369,7 +376,7 @@ final class MonitoringDashboardDataService
             ),
             'platforms' => $this->platforms($results),
             'questions' => $this->questions($selectedQuestions, $selectedPlatform),
-            'sources' => $this->sources($results),
+            'sources' => $this->sources($results, $brandSources),
             'platform_sources' => $this->platformSources($results, $confirmedSources),
             'source_domain_matrix' => $sourceDomainMatrix,
             'source_domain_rankings' => $this->sourceDomainRankings($sourceDomainMatrix),
@@ -475,13 +482,13 @@ final class MonitoringDashboardDataService
      * @Description: 按域名统计提及目标品牌的成功回答中各模型的确认引用，保留零引用域名。
      * @Author: cdkay
      * @CreateTime: 2026-12-01 15:05:25
-     * @UpdateTime: 2026-12-01 15:05:25
+     * @UpdateTime: 2026-12-01 15:48:33
      * @Param: Collection<int,BrandDiagnosisResult> $results 当前筛选范围内预载引用和品牌提及的回答
-     * @Param: Collection<int,Collection<int,array{key:string,url:string,domain:string,index:string}>> $confirmedSources 每条成功回答去重后的确认引用
+     * @Param: Collection<int,Collection<int,array{key:string,url:string,domain:string,index:string}>> $brandSources 提及目标品牌的回答及其去重后的确认引用
      * @Return: list<array{domain:string,brand_citation_count:int,platform_count:int,platform_counts:array<string,int>}> 域名及各模型引用统计
      * @Throws: 无
      */
-    private function sourceDomainMatrix(Collection $results, Collection $confirmedSources): array
+    private function sourceDomainMatrix(Collection $results, Collection $brandSources): array
     {
         $domains = [];
         $emptyCounts = array_fill_keys(BrandDiagnosisPlatform::keys(), 0);
@@ -494,8 +501,8 @@ final class MonitoringDashboardDataService
                 }
             }
 
-            $sources = $confirmedSources->get($result->id);
-            if ($sources === null || $sources->isEmpty() || $this->diagnosisAnalytics->conversationBrandMetrics($result)['rate'] === 0) {
+            $sources = $brandSources->get($result->id);
+            if ($sources === null) {
                 continue;
             }
 
@@ -518,6 +525,24 @@ final class MonitoringDashboardDataService
             ->sortBy([['brand_citation_count', 'desc'], ['domain', 'asc']])
             ->values()
             ->all();
+    }
+
+    /**
+     * @Name: sourceDomain
+     * @Description: 获取来源列表的域名分组键，优先采用已存域名，缺失时使用链接的主机名。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 15:48:33
+     * @UpdateTime: 2026-12-01 15:48:33
+     * @Param: string $domain 来源记录保存的域名
+     * @Param: string $url 来源链接
+     * @Return: string 来源列表的域名分组键
+     * @Throws: 无
+     */
+    private function sourceDomain(string $domain, string $url): string
+    {
+        $domain = trim($domain);
+
+        return $domain !== '' ? $domain : (string) parse_url(trim($url), PHP_URL_HOST);
     }
 
     /**
@@ -776,34 +801,34 @@ final class MonitoringDashboardDataService
     }
 
     /**
-     * 聚合诊断回答引用的来源域名。
+     * 聚合来源域名及总引用次数，补充提及目标品牌的回答中的确认引用次数。
      *
      * @Author: cdkay
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-11-02 18:05:28
+     * @UpdateTime: 2026-12-01 15:48:33
      *
      * @Param: Collection<int,BrandDiagnosisResult> $results 诊断结果
+     * @Param: Collection<int,Collection<int,array{key:string,url:string,domain:string,index:string}>> $brandSources 提及目标品牌的回答及其去重后的确认引用
      *
      * @Return: list<array<string,mixed>> 来源明细
      *
      * @Throws: 无
      */
-    private function sources(Collection $results): array
+    private function sources(Collection $results, Collection $brandSources): array
     {
         $rows = $results
             ->flatMap(fn (BrandDiagnosisResult $result): Collection => $result->sources)
             ->filter(fn (BrandDiagnosisSource $source): bool => trim((string) ($source->url ?? $source->domain ?? '')) !== '');
         $total = max(1, $rows->count());
+        $brandCitationCounts = $brandSources->flatten(1)->countBy(
+            fn (array $source): string => $this->sourceDomain($source['domain'], $source['url'])
+        );
 
         return $rows
-            ->groupBy(function (BrandDiagnosisSource $source): string {
-                $domain = trim((string) $source->domain);
-
-                return $domain !== '' ? $domain : (string) parse_url((string) $source->url, PHP_URL_HOST);
-            })
-            ->map(function (Collection $sourceRows, string $domain) use ($total): array {
+            ->groupBy(fn (BrandDiagnosisSource $source): string => $this->sourceDomain((string) $source->domain, (string) $source->url))
+            ->map(function (Collection $sourceRows, string $domain) use ($total, $brandCitationCounts): array {
                 $first = $sourceRows->first();
 
                 return [
@@ -811,6 +836,7 @@ final class MonitoringDashboardDataService
                     'domain' => $domain,
                     'type' => (string) ($first?->source_type ?: '内容'),
                     'citations' => $sourceRows->count(),
+                    'brand_citation_count' => $brandCitationCounts->get($domain, 0),
                     'share' => round($sourceRows->count() * 100 / $total, 1),
                     'url' => (string) ($first?->url ?? ''),
                 ];

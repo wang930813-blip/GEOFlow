@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
- * @UpdateTime: 2026-12-01 15:16:01
+ * @UpdateTime: 2026-12-01 15:49:39
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -326,10 +326,10 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
 
     /**
      * @Name: 验证域名引用统计
-     * @Description: 验证目标品牌确认引用、各平台计数和排序、链接去重、零引用及筛选口径。
+     * @Description: 验证总引用、目标品牌确认引用、各平台计数和排序，以及链接去重、零引用和筛选口径。
      * @Author: cdkay
      * @CreateTime: 2026-12-01 15:07:02
-     * @UpdateTime: 2026-12-01 15:16:01
+     * @UpdateTime: 2026-12-01 15:49:39
      * @Return: void
      * @Throws: 无
      */
@@ -404,6 +404,13 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             ->assertJsonCount(4, $responsePath)
             ->json('data.report');
         $rows = $report['source_domain_matrix'];
+        $mainSources = collect($report['sources'])->keyBy('domain');
+        $this->assertSame('www.sxxynews.com.cn', $mainSources->first()['domain']);
+        $this->assertSame(6, $mainSources->get('www.sxxynews.com.cn')['citations']);
+        $this->assertSame(4, $mainSources->get('www.sxxynews.com.cn')['brand_citation_count']);
+        $this->assertSame(3, $mainSources->get('m.sxxynews.com.cn')['brand_citation_count']);
+        $this->assertSame(0, $mainSources->get('failed.example.org')['brand_citation_count']);
+        $this->assertSame(0, $mainSources->get('search.example.org')['brand_citation_count']);
         $zeroCounts = ['doubao' => 0, 'deepseek' => 0, 'qianwen' => 0, 'wenxin' => 0, 'yuanbao' => 0];
         $this->assertSame([
             'domain' => 'www.sxxynews.com.cn',
@@ -442,6 +449,8 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             ->assertJsonPath($responsePath.'.0.brand_citation_count', 2)
             ->assertJsonPath($responsePath.'.0.platform_count', 1)
             ->assertJsonPath($responsePath.'.0.platform_counts', array_replace($zeroCounts, ['doubao' => 2]))
+            ->assertJsonPath('data.report.sources.0.citations', 3)
+            ->assertJsonPath('data.report.sources.0.brand_citation_count', 2)
             ->assertJsonPath('data.report.source_domain_rankings.deepseek', [
                 ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 0],
                 ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 0],
