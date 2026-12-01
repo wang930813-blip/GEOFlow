@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
- * @UpdateTime: 2026-11-30 14:56:23
+ * @UpdateTime: 2026-12-01 10:36:30
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -331,6 +331,59 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $this->getJson('/api/v1/open-platform/mentions?run_id='.$run->id, $headers)
             ->assertOk()
             ->assertJson(['data' => ['questions' => [$expected]]]);
+    }
+
+    /**
+     * @Name: 验证开放平台对话顺序
+     * @Description: 检查报告和对话接口都先选出最近一百条对话，再按时间从早到晚返回。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 10:36:30
+     * @UpdateTime: 2026-12-01 10:36:30
+     * @Return: void 无返回值
+     * @Throws: 无
+     */
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function open_platform_returns_latest_conversations_in_reverse_order(): void
+    {
+        [$owner, $site] = $this->createSite('对话排序账号');
+        $latestTime = now()->startOfMinute();
+        $run = BrandDiagnosisRun::query()->create([
+            'site_id' => $site->id,
+            'owner_admin_id' => $owner->id,
+            'admin_id' => $owner->id,
+            'brand_name' => '清川科技',
+            'platforms' => ['doubao'],
+            'status' => 'completed',
+            'completed_at' => $latestTime,
+        ]);
+        $identity = ['site_id' => $site->id, 'owner_admin_id' => $owner->id, 'run_id' => $run->id];
+        foreach (range(0, 100) as $minutesAgo) {
+            $question = $run->questions()->create($identity + [
+                'question' => '品牌诊断问题 '.$minutesAgo,
+                'sort_order' => $minutesAgo + 1,
+                'status' => 'completed',
+            ]);
+            $question->results()->create($identity + [
+                'platform' => 'doubao',
+                'status' => 'success',
+                'checked_at' => $latestTime->copy()->subMinutes($minutesAgo),
+            ]);
+        }
+
+        $token = $this->applicationToken($owner, $site, ['reports:read', 'conversations:read']);
+        $headers = ['Authorization' => 'Bearer '.$token];
+        $query = '?run_id='.$run->id;
+        $reportRows = $this->getJson('/api/v1/open-platform/report'.$query, $headers)
+            ->assertOk()->assertJsonCount(100, 'data.report.conversations')->json('data.report.conversations');
+        $conversationRows = $this->getJson('/api/v1/open-platform/conversations'.$query, $headers)
+            ->assertOk()->json('data.items');
+
+        $this->assertSame($reportRows, $conversationRows);
+        $expectedTimes = array_map(
+            static fn (int $minutesAgo): string => $latestTime->copy()->subMinutes($minutesAgo)->format('Y-m-d H:i'),
+            range(99, 0),
+        );
+        $this->assertSame($expectedTimes, array_column($conversationRows, 'time'));
     }
 
     /**

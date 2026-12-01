@@ -7,7 +7,7 @@
  *
  * @Time: 12:11:31
  *
- * @UpdateTime: 2026-11-30 14:54:12
+ * @UpdateTime: 2026-12-01 10:35:58
  *
  * @Author: cdkay
  *
@@ -41,7 +41,7 @@ final class OpenPlatformDataController extends BaseApiController
 {
     /**
      * 报告数据
-     * 返回与新版监测中心报告导出相同筛选范围内的报告数据，包括逐题提及、前三推荐、首位推荐和正面率。
+     * 返回与新版监测中心报告导出相同筛选范围内的报告数据，包含逐题指标及按时间从早到晚排列的最近对话。
      *
      * @Url [GET] /api/v1/open-platform/report
      *      登录 是
@@ -57,7 +57,7 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @CreateTime: 2026-11-19 12:11:31
      *
-     * @UpdateTime: 2026-11-30 14:54:12
+     * @UpdateTime: 2026-12-01 10:35:58
      *
      * @Return JsonResponse 筛选条件、诊断记录摘要和完整报告明细
      *
@@ -192,7 +192,7 @@ final class OpenPlatformDataController extends BaseApiController
 
     /**
      * AI 对话记录
-     * 返回当前筛选范围内按时间倒序排列的平台问题与回答。每条回答使用 answer 字符串及独立的 sources 数组。
+     * 返回当前筛选范围内最近 100 条平台问答，按时间从早到晚排列。每条回答使用 answer 字符串及独立的 sources 数组。
      * @Url [GET] /api/v1/open-platform/conversations
      *      登录 是
      *      run_id integer 可选 诊断记录编号；未传时使用日期范围内最新的已完成记录
@@ -203,7 +203,7 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-11-26 17:33:08
+     * @UpdateTime: 2026-12-01 10:35:58
      *
      * @Return JsonResponse 筛选条件、诊断摘要和含各条回答来源的 AI 对话列表
      * @Throws ApiException|ValidationException 令牌权限不足、记录越权或筛选参数无效
@@ -333,10 +333,10 @@ final class OpenPlatformDataController extends BaseApiController
 
     /**
      * @Name: filteredDashboard
-     * @Description: 对开放平台全部诊断分析接口使用一致的授权范围、筛选校验和租户边界。
+     * @Description: 统一开放平台的授权与筛选，并将当前范围内最近的对话记录按时间从早到晚返回。
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-11-20 10:41:07
+     * @UpdateTime: 2026-12-01 10:35:58
      * @Param: Request $request 当前接口请求
      * @Param: CurrentSite $currentSite 当前站点上下文
      * @Param: MonitoringDashboardDataService $dashboardData 监测中心数据服务
@@ -381,6 +381,11 @@ final class OpenPlatformDataController extends BaseApiController
             if (! $platformExists) {
                 throw new ApiException('diagnosis_platform_not_found', '平台不属于所选诊断记录', 404);
             }
+        }
+
+        if (isset($dashboard['latest_diagnosis']['conversations'])) {
+            // 在选出最近 100 条之后反转顺序。
+            $dashboard['latest_diagnosis']['conversations'] = array_reverse($dashboard['latest_diagnosis']['conversations']);
         }
 
         return $dashboard;
