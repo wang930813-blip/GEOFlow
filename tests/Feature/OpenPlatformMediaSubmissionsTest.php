@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
- * @UpdateTime: 2026-12-01 15:49:39
+ * @UpdateTime: 2026-12-01 16:13:35
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -329,7 +329,7 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
      * @Description: 验证总引用、目标品牌确认引用、各平台计数和排序，以及链接去重、零引用和筛选口径。
      * @Author: cdkay
      * @CreateTime: 2026-12-01 15:07:02
-     * @UpdateTime: 2026-12-01 15:49:39
+     * @UpdateTime: 2026-12-01 16:13:35
      * @Return: void
      * @Throws: 无
      */
@@ -423,24 +423,24 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $this->assertSame($zeroCounts, $rows[2]['platform_counts']);
         $this->assertSame($zeroCounts, $rows[3]['platform_counts']);
         $zeroCitationDomains = [
-            ['domain' => 'failed.example.org', 'citation_count' => 0],
-            ['domain' => 'search.example.org', 'citation_count' => 0],
+            ['domain' => 'failed.example.org', 'citation_count' => 0, 'brand_citation_count' => 0],
+            ['domain' => 'search.example.org', 'citation_count' => 0, 'brand_citation_count' => 0],
         ];
         $this->assertSame([
-            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 3],
-            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 1],
+            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 3, 'brand_citation_count' => 3],
+            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 1, 'brand_citation_count' => 1],
             ...$zeroCitationDomains,
         ], $report['source_domain_rankings']['doubao']);
         $this->assertSame([
-            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 2],
-            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 1],
+            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 2, 'brand_citation_count' => 2],
+            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 1, 'brand_citation_count' => 1],
             ...$zeroCitationDomains,
         ], $report['source_domain_rankings']['deepseek']);
         $this->assertSame([
+            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 1, 'brand_citation_count' => 0],
             $zeroCitationDomains[0],
-            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 0],
+            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 0, 'brand_citation_count' => 0],
             $zeroCitationDomains[1],
-            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 0],
         ], $report['source_domain_rankings']['qianwen']);
 
         $this->getJson($endpoint.'&question_id='.$question->id.'&platform=doubao', $headers)
@@ -452,8 +452,8 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             ->assertJsonPath('data.report.sources.0.citations', 3)
             ->assertJsonPath('data.report.sources.0.brand_citation_count', 2)
             ->assertJsonPath('data.report.source_domain_rankings.deepseek', [
-                ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 0],
-                ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 0],
+                ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 0, 'brand_citation_count' => 0],
+                ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 0, 'brand_citation_count' => 0],
             ]);
     }
 

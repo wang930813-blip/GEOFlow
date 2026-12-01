@@ -7,7 +7,7 @@
  *
  * @Time: 17:37:32
  *
- * @UpdateTime: 2026-12-01 15:48:33
+ * @UpdateTime: 2026-12-01 16:13:35
  *
  * @Author: cdkay
  *
@@ -254,7 +254,7 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-12-01 15:48:33
+     * @UpdateTime: 2026-12-01 16:13:35
      *
      * @Param: Site|null $site 当前站点
      *
@@ -379,7 +379,7 @@ final class MonitoringDashboardDataService
             'sources' => $this->sources($results, $brandSources),
             'platform_sources' => $this->platformSources($results, $confirmedSources),
             'source_domain_matrix' => $sourceDomainMatrix,
-            'source_domain_rankings' => $this->sourceDomainRankings($sourceDomainMatrix),
+            'source_domain_rankings' => $this->sourceDomainRankings($sourceDomainMatrix, $results, $confirmedSources),
             ...$this->conversations(
                 $results,
                 $run->questions,
@@ -402,20 +402,41 @@ final class MonitoringDashboardDataService
 
     /**
      * @Name: sourceDomainRankings
-     * @Description: 按各模型的引用次数降序列出全部域名，保留零引用域名，同次数按域名升序。
+     * @Description: 对各模型的全部域名返回总引用和带品牌引用次数，按总引用降序、域名升序排列。
      * @Author: cdkay
      * @CreateTime: 2026-12-01 15:12:27
-     * @UpdateTime: 2026-12-01 15:16:01
+     * @UpdateTime: 2026-12-01 16:13:35
      * @Param: list<array{domain:string,brand_citation_count:int,platform_count:int,platform_counts:array<string,int>}> $domainRows 当前筛选范围内的域名引用统计
-     * @Return: array<string,list<array{domain:string,citation_count:int}>> 按平台键索引的域名排名
+     * @Param: Collection<int,BrandDiagnosisResult> $results 当前筛选范围内的回答
+     * @Param: Collection<int,Collection<int,array{key:string,url:string,domain:string,index:string}>> $confirmedSources 每条成功回答去重后的确认引用
+     * @Return: array<string,list<array{domain:string,citation_count:int,brand_citation_count:int}>> 按平台键索引的域名排名
      * @Throws: 无
      */
-    private function sourceDomainRankings(array $domainRows): array
+    private function sourceDomainRankings(array $domainRows, Collection $results, Collection $confirmedSources): array
     {
         $rankings = array_fill_keys(BrandDiagnosisPlatform::keys(), []);
+        $citationCounts = [];
+        foreach ($results as $result) {
+            $platform = $this->platformKey((string) $result->platform);
+            foreach ($confirmedSources->get($result->id, []) as $source) {
+                $domain = $this->sourceHostname($source['domain'], $source['url']);
+                if ($domain !== '') {
+                    $rankings[$platform] ??= [];
+                    $citationCounts[$platform][$domain] = ($citationCounts[$platform][$domain] ?? 0) + 1;
+                }
+            }
+        }
+
+        // 域名按筛选范围统一列出，带品牌次数沿用域名明细中的平台统计。
+        $platforms = array_keys($rankings);
         foreach ($domainRows as $row) {
-            foreach ($row['platform_counts'] as $platform => $count) {
-                $rankings[$platform][] = ['domain' => $row['domain'], 'citation_count' => $count];
+            $domain = $row['domain'];
+            foreach ($platforms as $platform) {
+                $rankings[$platform][] = [
+                    'domain' => $domain,
+                    'citation_count' => $citationCounts[$platform][$domain] ?? 0,
+                    'brand_citation_count' => $row['platform_counts'][$platform] ?? 0,
+                ];
             }
         }
 
