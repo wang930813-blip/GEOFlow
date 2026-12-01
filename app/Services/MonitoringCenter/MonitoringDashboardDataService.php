@@ -7,7 +7,7 @@
  *
  * @Time: 17:37:32
  *
- * @UpdateTime: 2026-12-01 12:32:43
+ * @UpdateTime: 2026-12-01 14:33:05
  *
  * @Author: cdkay
  *
@@ -39,6 +39,8 @@ final class MonitoringDashboardDataService
     public const CONVERSATIONS_PER_PAGE = 20;
 
     private const REPORT_CONVERSATION_LIMIT = 150;
+
+    private const PLATFORM_TOP_SOURCE_LIMIT = 3;
 
     public function __construct(
         private readonly MonitoringReportDataService $reportDataService,
@@ -252,7 +254,7 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-12-01 12:32:43
+     * @UpdateTime: 2026-12-01 14:33:05
      *
      * @Param: Site|null $site 当前站点
      *
@@ -363,6 +365,7 @@ final class MonitoringDashboardDataService
             'platforms' => $this->platforms($results),
             'questions' => $this->questions($selectedQuestions, $selectedPlatform),
             'sources' => $this->sources($results),
+            'platform_sources' => $this->platformSources($results),
             ...$this->conversations(
                 $results,
                 $run->questions,
@@ -381,6 +384,57 @@ final class MonitoringDashboardDataService
                 'question_id' => $selectedQuestionId,
             ],
         ];
+    }
+
+    /**
+     * @Name: platformSources
+     * @Description: 按模型统计成功回答、含引用回答、引用次数和域名分布，同一回答的相同链接只计一次。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 14:33:05
+     * @UpdateTime: 2026-12-01 14:33:05
+     * @Param: Collection<int,BrandDiagnosisResult> $results 当前筛选范围内预载来源的回答
+     * @Return: list<array<string,mixed>> 各模型的信源统计和引用最多的域名
+     * @Throws: 无
+     */
+    private function platformSources(Collection $results): array
+    {
+        return $results
+            ->groupBy(fn (BrandDiagnosisResult $result): string => $this->platformKey((string) $result->platform))
+            ->map(function (Collection $platformResults, string $platform): array {
+                $answers = $platformResults->where('status', 'success');
+                $citedAnswerCount = 0;
+                $citationCount = 0;
+                $domains = [];
+
+                foreach ($answers as $answer) {
+                    $sources = collect($this->workCitationTracking->confirmedSources($answer))->uniqueStrict('key');
+                    $citedAnswerCount += (int) $sources->isNotEmpty();
+                    $citationCount += $sources->count();
+                    foreach ($sources as $source) {
+                        // 仅归并常见的 www 前缀，保留各业务子域名。
+                        $host = rtrim(strtolower((string) parse_url($source['url'], PHP_URL_HOST)), '.');
+                        $domain = Str::startsWith($host, 'www.') ? substr($host, 4) : $host;
+                        $domains[$domain] ??= ['domain' => $domain, 'citation_count' => 0, 'url' => $source['url']];
+                        $domains[$domain]['citation_count']++;
+                    }
+                }
+
+                return [
+                    'platform_key' => $platform,
+                    'platform' => BrandDiagnosisPlatform::label($platform),
+                    'answer_count' => $answers->count(),
+                    'cited_answer_count' => $citedAnswerCount,
+                    'citation_count' => $citationCount,
+                    'domain_count' => count($domains),
+                    'top_sources' => collect($domains)
+                        ->sortBy([['citation_count', 'desc'], ['domain', 'asc']])
+                        ->take(self::PLATFORM_TOP_SOURCE_LIMIT)
+                        ->values()
+                        ->all(),
+                ];
+            })
+            ->values()
+            ->all();
     }
 
     /**

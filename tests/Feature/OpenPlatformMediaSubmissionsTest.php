@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
- * @UpdateTime: 2026-12-01 12:37:12
+ * @UpdateTime: 2026-12-01 14:33:05
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -136,10 +136,10 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
 
     /**
      * @Name: 验证引用与自有已发布文章的归因
-     * @Description: 验证完整作品清单、零引用、分页、租户隔离及对话来源标记。
+     * @Description: 验证完整作品清单、零引用、分页、租户隔离、对话来源标记及各平台信源统计。
      * @Author: cdkay
      * @CreateTime: 2026-11-30 11:24:55
-     * @UpdateTime: 2026-12-01 12:37:12
+     * @UpdateTime: 2026-12-01 14:33:05
      * @Return: void
      * @Throws: 无
      */
@@ -287,6 +287,27 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             ->json('data.report');
         $this->assertSame($conversations, $report['conversations']);
         $this->assertSame($citationRows, $report['citations']);
+        $platformSources = collect($report['platform_sources'])->keyBy('platform_key');
+        $this->assertSame([
+            'platform_key' => 'yuanbao',
+            'platform' => '元宝',
+            'answer_count' => 1,
+            'cited_answer_count' => 1,
+            'citation_count' => 4,
+            'domain_count' => 1,
+            'top_sources' => [[
+                'domain' => 'news.example.com',
+                'citation_count' => 4,
+                'url' => 'https://news.example.com/view?id=42&utm_source=web#section',
+            ]],
+        ], $platformSources->get('yuanbao'));
+        $this->assertSame(1, $platformSources->get('doubao')['citation_count']);
+        $this->assertSame(1, $platformSources->get('qianwen')['answer_count']);
+        $this->assertSame(0, $platformSources->get('qianwen')['cited_answer_count']);
+        $this->assertSame([], $platformSources->get('qianwen')['top_sources']);
+        $this->getJson('/api/v1/open-platform/report?run_id='.$run->id.'&platform=qianwen&question_id='.$question->id, $headers)
+            ->assertOk()
+            ->assertJsonPath('data.report.platform_sources', [$platformSources->get('qianwen')]);
 
         $monitorToken = $this->postJson('/api/v1/monitor/auth/login', [
             'username' => $owner->username,

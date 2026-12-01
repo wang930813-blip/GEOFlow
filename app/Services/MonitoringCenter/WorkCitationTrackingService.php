@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 11:19:03
- * @UpdateTime: 2026-12-01 12:32:43
+ * @UpdateTime: 2026-12-01 14:33:05
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -33,7 +33,7 @@ final class WorkCitationTrackingService
      * @Description: 汇总当前账号已发布作品及其确认引用，补齐零引用作品并按需分页。
      * @Author: cdkay
      * @CreateTime: 2026-11-30 11:19:03
-     * @UpdateTime: 2026-12-01 12:32:43
+     * @UpdateTime: 2026-12-01 14:33:05
      * @Param: BrandDiagnosisRun|null $run 当前已授权的诊断
      * @Param: Site|null $site 当前诊断站点
      * @Param: int $ownerAdminId 当前账号
@@ -67,28 +67,8 @@ final class WorkCitationTrackingService
         }
 
         foreach ($results->where('status', 'success') as $result) {
-            $answer = (string) $result->answer;
-            preg_match_all('/\[(?:ref_)?([1-9]\d*)\]/iu', $answer, $markers);
-            preg_match_all('~https?://[^\s<>()\[\]{}\x22\x27，。；！？、]+~iu', $answer, $links);
-            $answerUrls = array_map($this->urlKey(...), $links[0]);
-
-            foreach ($result->sources as $source) {
-                $url = trim((string) $source->url);
-                $key = $this->urlKey($url);
-                if ($key === null) {
-                    continue;
-                }
-
-                // 检索候选须有该条回答的引用编号或链接佐证，显式引用直接使用。
-                $index = (string) data_get($source->meta, 'index', '');
-                $type = (string) $source->source_type;
-                if (! in_array($type, ['url_citation', 'citation'], true)
-                    && ! in_array($index, $markers[1], true)
-                    && ! in_array($key, $answerUrls, true)) {
-                    continue;
-                }
-
-                $candidates[$key][] = ['result' => $result, 'url' => $url, 'index' => $index];
+            foreach ($this->confirmedSources($result) as $source) {
+                $candidates[$source['key']][] = ['result' => $result, 'url' => $source['url'], 'index' => $source['index']];
             }
         }
 
@@ -171,6 +151,48 @@ final class WorkCitationTrackingService
             ],
             'pagination' => $pagination,
         ];
+    }
+
+    /**
+     * @Name: confirmedSources
+     * @Description: 提取单条回答中的显式引用和有正文证据的检索来源，保留链接及引用编号。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 14:33:05
+     * @UpdateTime: 2026-12-01 14:33:05
+     * @Param: BrandDiagnosisResult $result 已预载来源的成功回答
+     * @Return: list<array{key:string,url:string,index:string}> 已确认引用的来源及链接归一化键
+     * @Throws: 无
+     */
+    public function confirmedSources(BrandDiagnosisResult $result): array
+    {
+        if ($result->sources->isEmpty()) {
+            return [];
+        }
+
+        $answer = (string) $result->answer;
+        preg_match_all('/\[(?:ref_)?([1-9]\d*)\]/iu', $answer, $markers);
+        preg_match_all('~https?://[^\s<>()\[\]{}\x22\x27，。；！？、]+~iu', $answer, $links);
+        $answerUrls = array_map($this->urlKey(...), $links[0]);
+        $confirmed = [];
+
+        foreach ($result->sources as $source) {
+            $url = trim((string) $source->url);
+            $key = $this->urlKey($url);
+            if ($key === null) {
+                continue;
+            }
+
+            // 检索候选须有该条回答的引用编号或链接佐证，显式引用直接使用。
+            $index = (string) data_get($source->meta, 'index', '');
+            $type = (string) $source->source_type;
+            if (in_array($type, ['url_citation', 'citation'], true)
+                || in_array($index, $markers[1], true)
+                || in_array($key, $answerUrls, true)) {
+                $confirmed[] = ['key' => $key, 'url' => $url, 'index' => $index];
+            }
+        }
+
+        return $confirmed;
     }
 
     /**
