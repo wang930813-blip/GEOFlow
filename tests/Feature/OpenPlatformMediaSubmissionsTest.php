@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
- * @UpdateTime: 2026-12-01 10:57:36
+ * @UpdateTime: 2026-12-01 12:15:36
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -25,6 +25,7 @@ use App\Models\OpenPlatformApplication;
 use App\Models\Site;
 use App\Services\OpenPlatform\OpenPlatformCredentialService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -135,11 +136,12 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
 
     /**
      * @Name: 验证引用与自有已发布文章的归因
-     * @Description: 通过开放平台读取引用，覆盖媒体链接、官网、引用角标、租户隔离及重复引用。
+     * @Description: 验证开放平台作品归因及对话来源标记，覆盖官网、媒资、租户隔离及重复引用。
      * @Author: cdkay
      * @CreateTime: 2026-11-30 11:24:55
-     * @UpdateTime: 2026-11-30 11:24:55
+     * @UpdateTime: 2026-12-01 12:15:36
      * @Return: void
+     * @Throws: 无
      */
     public function test_open_platform_matches_confirmed_citations_to_owned_publications(): void
     {
@@ -193,6 +195,7 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
 
         $sources = [
             ['https://news.example.com/view?id=42&utm_source=web#section', 'web_search_result', 1],
+            ['https://news.example.com/view?id=42', 'web_search_result', 2],
             ['https://news.example.com/view?id=42', 'url_citation', null],
             ['https://news.example.com/view?id=43', 'url_citation', null],
             ['https://news.example.com/view?id=99', 'url_citation', null],
@@ -204,7 +207,7 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $official->sources()->create($scope + ['question_id' => $question->id, 'platform' => 'doubao', 'url' => 'https://'.$site->domain.'/article/'.$article->slug, 'source_type' => 'url_citation']);
         $searchOnly->sources()->create($scope + ['question_id' => $question->id, 'platform' => 'qianwen', 'url' => $publication->published_url, 'source_type' => 'web_search_result', 'meta' => ['index' => 1]]);
 
-        $token = $this->applicationToken($owner, $site, ['citations:read']);
+        $token = $this->applicationToken($owner, $site, ['citations:read', 'conversations:read', 'reports:read']);
         $headers = ['Authorization' => 'Bearer '.$token];
         $endpoint = '/api/v1/open-platform/citations?run_id='.$run->id;
 
@@ -228,14 +231,33 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             ->assertOk()
             ->assertJsonCount(0, 'data.items')
             ->assertJsonPath('data.summary.citation_count', 0);
+
+        $conversations = $this->getJson('/api/v1/open-platform/conversations?run_id='.$run->id, $headers)
+            ->assertOk()
+            ->json('data.items');
+        $sourcesByPlatform = collect($conversations)->pluck('sources', 'platform_key');
+        $this->assertSame([
+            'https://news.example.com/view?id=42&utm_source=web#section' => true,
+            'https://news.example.com/view?id=42' => true,
+            'https://news.example.com/view?id=43' => false,
+            'https://news.example.com/view?id=99' => false,
+            'https://news.example.com/view?id=5' => false,
+        ], array_column($sourcesByPlatform->get('yuanbao'), 'is_owned_work', 'url'));
+        $this->assertTrue($sourcesByPlatform->get('doubao')[0]['is_owned_work']);
+        $this->assertFalse($sourcesByPlatform->get('qianwen')[0]['is_owned_work']);
+
+        $reportConversations = $this->getJson('/api/v1/open-platform/report?run_id='.$run->id, $headers)
+            ->assertOk()
+            ->json('data.report.conversations');
+        $this->assertSame($conversations, $reportConversations);
     }
 
     /**
      * @Name: 验证逐题指标
-     * @Description: 校验逐题提及、推荐和情感计数，覆盖历史回答、平台筛选、零命中及无样本结果。
+     * @Description: 校验逐题与逐条对话指标，覆盖历史回答、平台筛选、零命中及采样失败。
      * @Author: cdkay
      * @CreateTime: 2026-11-30 14:56:23
-     * @UpdateTime: 2026-11-30 14:56:23
+     * @UpdateTime: 2026-12-01 11:54:51
      * @Return: void 无返回值
      * @Throws: 无
      */
@@ -269,13 +291,15 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
                 'platform' => $platform,
                 'status' => 'success',
                 'brand_mentioned' => $mentioned,
+                'mention_count' => $mentioned ? 3 : 0,
                 'mention_rank' => $rank,
                 'sentiment' => $sentiment,
             ]);
             if ($platform === 'doubao') {
                 $result->brandMentions()->createMany([
-                    $scope + ['question_id' => $question->id, 'platform' => $platform, 'brand_name' => '清川科技', 'is_target_brand' => true, 'mention_rank' => 1, 'sentiment' => 'positive'],
-                    $scope + ['question_id' => $question->id, 'platform' => $platform, 'brand_name' => '清川', 'is_target_brand' => true, 'mention_rank' => 2, 'sentiment' => 'positive'],
+                    $scope + ['question_id' => $question->id, 'platform' => $platform, 'brand_name' => '清川科技', 'is_target_brand' => true, 'mention_count' => 2, 'mention_rank' => 1, 'sentiment' => 'positive'],
+                    $scope + ['question_id' => $question->id, 'platform' => $platform, 'brand_name' => '清川', 'is_target_brand' => true, 'mention_count' => 3, 'mention_rank' => 2, 'sentiment' => 'positive'],
+                    $scope + ['question_id' => $question->id, 'platform' => $platform, 'brand_name' => '其他品牌', 'is_target_brand' => false, 'mention_count' => 8, 'mention_rank' => 1, 'sentiment' => 'negative'],
                 ]);
             }
         }
@@ -283,7 +307,7 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             'platform' => 'doubao', 'status' => 'failed', 'brand_mentioned' => true, 'mention_rank' => 1, 'sentiment' => 'positive',
         ]);
 
-        $headers = ['Authorization' => 'Bearer '.$this->applicationToken($owner, $site, ['reports:read', 'mentions:read'])];
+        $headers = ['Authorization' => 'Bearer '.$this->applicationToken($owner, $site, ['reports:read', 'mentions:read', 'conversations:read'])];
         $reportPath = '/api/v1/open-platform/report?run_id='.$run->id;
         $expected = [
             'id' => $question->id,
@@ -331,19 +355,43 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $this->getJson('/api/v1/open-platform/mentions?run_id='.$run->id, $headers)
             ->assertOk()
             ->assertJson(['data' => ['questions' => [$expected]]]);
+
+        $conversationsPath = '/api/v1/open-platform/conversations?run_id='.$run->id;
+        $conversations = collect($this->getJson($conversationsPath, $headers)
+            ->assertOk()
+            ->assertJsonCount(6, 'data.items')
+            ->json('data.items'))->groupBy('sample_index');
+        $firstSample = $conversations->get(1)->keyBy('platform_key');
+        $expectedMetrics = [
+            'doubao' => ['rate' => 100, 'mention_count' => 5, 'target_rank' => 1, 'target_sentiment' => 'positive'],
+            'qianwen' => ['rate' => 100, 'mention_count' => 3, 'target_rank' => 3, 'target_sentiment' => 'neutral'],
+            'deepseek' => ['rate' => 100, 'mention_count' => 3, 'target_rank' => 4, 'target_sentiment' => 'negative'],
+            'wenxin' => ['rate' => 0, 'mention_count' => 0, 'target_rank' => null, 'target_sentiment' => null],
+            'yuanbao' => ['rate' => 100, 'mention_count' => 3, 'target_rank' => null, 'target_sentiment' => null],
+        ];
+        foreach ($expectedMetrics as $platform => $metrics) {
+            $this->assertSame($metrics, Arr::only($firstSample->get($platform), array_keys($metrics)));
+        }
+        $this->getJson($conversationsPath.'&platform=doubao&question_id='.$emptyQuestion->id, $headers)
+            ->assertOk()
+            ->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.items.0.sample_index', 2)
+            ->assertJsonPath('data.items.0.mention_count', 0)
+            ->assertJsonPath('data.items.0.target_rank', null)
+            ->assertJsonPath('data.items.0.target_sentiment', null);
     }
 
     /**
      * @Name: 验证报告和监测中心对话顺序
-     * @Description: 检查报告、对话和监测中心接口都先选出最近一百条对话，再按时间从早到晚返回，并验证筛选后可导出 PDF。
+     * @Description: 验证提及率优先、同提及率按时间升序排序，以及报告截取、列表分页和全量搜索。
      * @Author: cdkay
      * @CreateTime: 2026-12-01 10:36:30
-     * @UpdateTime: 2026-12-01 10:57:36
+     * @UpdateTime: 2026-12-01 11:42:37
      * @Return: void 无返回值
      * @Throws: 无
      */
     #[\PHPUnit\Framework\Attributes\Test]
-    public function monitoring_and_open_platform_return_latest_conversations_in_reverse_order(): void
+    public function monitoring_and_open_platform_sort_conversations_before_pagination_and_report_limit(): void
     {
         [$owner, $site] = $this->createSite('对话排序账号');
         $password = Str::random(32);
@@ -360,7 +408,7 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             'completed_at' => $latestTime,
         ]);
         $identity = ['site_id' => $site->id, 'owner_admin_id' => $owner->id, 'run_id' => $run->id];
-        foreach (range(0, 100) as $minutesAgo) {
+        foreach (range(0, 151) as $minutesAgo) {
             $question = $run->questions()->create($identity + [
                 'question' => '品牌诊断问题 '.$minutesAgo,
                 'sort_order' => $minutesAgo + 1,
@@ -369,6 +417,8 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             $question->results()->create($identity + [
                 'platform' => $minutesAgo < 2 ? 'deepseek' : 'doubao',
                 'status' => 'success',
+                'brand_mentioned' => $minutesAgo % 2 === 0,
+                'answer' => $minutesAgo === 1 ? '分页末尾证据' : null,
                 'checked_at' => $latestTime->copy()->subMinutes($minutesAgo),
             ]);
         }
@@ -377,25 +427,49 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $headers = ['Authorization' => 'Bearer '.$token];
         $query = '?run_id='.$run->id;
         $reportRows = $this->getJson('/api/v1/open-platform/report'.$query, $headers)
-            ->assertOk()->assertJsonCount(100, 'data.report.conversations')->json('data.report.conversations');
-        $conversationRows = $this->getJson('/api/v1/open-platform/conversations'.$query, $headers)
-            ->assertOk()->json('data.items');
+            ->assertOk()
+            ->assertJsonCount(150, 'data.report.conversations')
+            ->assertJsonPath('data.report.conversation_count', 152)
+            ->json('data.report.conversations');
+        $pageOne = $this->getJson('/api/v1/open-platform/conversations'.$query, $headers)
+            ->assertOk()
+            ->assertJsonCount(20, 'data.items')
+            ->assertJsonPath('data.pagination', ['page' => 1, 'per_page' => 20, 'total' => 152, 'total_pages' => 8])
+            ->json('data.items');
+        $pageTwo = $this->getJson('/api/v1/open-platform/conversations'.$query.'&page=2&per_page=100', $headers)
+            ->assertOk()
+            ->assertJsonCount(52, 'data.items')
+            ->assertJsonPath('data.pagination', ['page' => 2, 'per_page' => 100, 'total' => 152, 'total_pages' => 2])
+            ->json('data.items');
 
-        $this->assertSame($reportRows, $conversationRows);
-        $expectedTimes = array_map(
-            static fn (int $minutesAgo): string => $latestTime->copy()->subMinutes($minutesAgo)->format('Y-m-d H:i'),
-            range(99, 0),
+        $expectedQuestions = array_map(
+            static fn (int $minutesAgo): string => '品牌诊断问题 '.$minutesAgo,
+            [...range(150, 0, 2), ...range(151, 1, 2)],
         );
-        $this->assertSame($expectedTimes, array_column($conversationRows, 'time'));
+        $this->assertSame(array_slice($expectedQuestions, 0, 150), array_column($reportRows, 'question'));
+        $this->assertSame(array_slice($expectedQuestions, 100), array_column($pageTwo, 'question'));
+        $this->assertSame(array_slice($reportRows, 0, 20), $pageOne);
 
         $monitorToken = $this->postJson('/api/v1/monitor/auth/login', [
             'username' => $owner->username,
             'password' => $password,
         ])->assertOk()->json('data.token');
         $monitorHeaders = ['Authorization' => 'Bearer '.$monitorToken];
-        $dashboardRows = $this->getJson('/api/v1/monitor/dashboard'.$query, $monitorHeaders)
+        $dashboardRows = $this->getJson('/api/v1/monitor/dashboard'.$query.'&page=2&per_page=100', $monitorHeaders)
+            ->assertOk()
+            ->assertJsonPath('data.dashboard.latest_diagnosis.conversations_pagination.total', 152)
+            ->json('data.dashboard.latest_diagnosis.conversations');
+        $this->assertSame($pageTwo, $dashboardRows);
+        $onlineReportRows = $this->getJson('/api/v1/monitor/dashboard'.$query.'&conversation_report=1', $monitorHeaders)
             ->assertOk()->json('data.dashboard.latest_diagnosis.conversations');
-        $this->assertSame($reportRows, $dashboardRows);
+        $this->assertSame($reportRows, $onlineReportRows);
+
+        $this->getJson('/api/v1/monitor/dashboard'.$query.'&search='.rawurlencode('分页末尾证据'), $monitorHeaders)
+            ->assertOk()
+            ->assertJsonPath('data.dashboard.latest_diagnosis.conversations_pagination.total', 1)
+            ->assertJsonPath('data.dashboard.latest_diagnosis.conversations.0.question', $expectedQuestions[151]);
+        $this->getJson('/api/v1/open-platform/conversations'.$query.'&page=0', $headers)
+            ->assertUnprocessable();
 
         $pdf = $this->get('/api/v1/monitor/report/pdf'.$query.'&platform=deepseek', $monitorHeaders)
             ->assertOk()->assertHeader('Content-Type', 'application/pdf');

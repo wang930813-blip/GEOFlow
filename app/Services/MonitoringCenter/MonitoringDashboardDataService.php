@@ -7,7 +7,7 @@
  *
  * @Time: 17:37:32
  *
- * @UpdateTime: 2026-12-01 10:56:02
+ * @UpdateTime: 2026-12-01 12:14:25
  *
  * @Author: cdkay
  *
@@ -22,6 +22,7 @@ namespace App\Services\MonitoringCenter;
 
 use App\Models\Admin;
 use App\Models\BrandDiagnosisBrandMention;
+use App\Models\BrandDiagnosisQuestion;
 use App\Models\BrandDiagnosisResult;
 use App\Models\BrandDiagnosisRun;
 use App\Models\BrandDiagnosisSource;
@@ -35,6 +36,10 @@ use Illuminate\Support\Str;
 
 final class MonitoringDashboardDataService
 {
+    public const CONVERSATIONS_PER_PAGE = 20;
+
+    private const REPORT_CONVERSATION_LIMIT = 150;
+
     public function __construct(
         private readonly MonitoringReportDataService $reportDataService,
         private readonly BrandDiagnosisReportAnalytics $diagnosisAnalytics,
@@ -48,20 +53,29 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-11-26 18:51:44
+     * @UpdateTime: 2026-12-01 11:38:21
      *
      * @Param: Admin $admin 当前已认证管理员
      *
      * @Param: Site|null $site 当前站点
      *
      * @Param: array<string,mixed> $filters 诊断记录、平台、问题和日期筛选条件
+     * @Param: int|null $conversationPage 对话页码，空值返回报告明细
+     * @Param: int $conversationPerPage 每页对话数量
+     * @Param: string $conversationSearch 问题、平台或回答的搜索词
      *
      * @Return: array<string,mixed> 监测报告、品牌诊断和账号上下文
      *
      * @Throws: 无
      */
-    public function build(Admin $admin, ?Site $site = null, array $filters = []): array
-    {
+    public function build(
+        Admin $admin,
+        ?Site $site = null,
+        array $filters = [],
+        ?int $conversationPage = null,
+        int $conversationPerPage = self::CONVERSATIONS_PER_PAGE,
+        string $conversationSearch = ''
+    ): array {
         $site = $this->resolveSite($admin, $site);
         $enterprise = $this->reportDataService->enterpriseReport($admin, $site, includeSearchRows: false);
         $industry = $this->reportDataService->industryReport($admin, $site);
@@ -82,7 +96,10 @@ final class MonitoringDashboardDataService
             $ownerAdminId,
             $runId,
             $platform !== '' ? $platform : null,
-            $questionId
+            $questionId,
+            $conversationPage,
+            $conversationPerPage,
+            $conversationSearch
         );
         $diagnosisFilterOptions = (array) ($latestDiagnosis['filter_options'] ?? []);
         $selectedFilters = (array) ($latestDiagnosis['selected_filters'] ?? []);
@@ -227,7 +244,7 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-11-30 11:27:55
+     * @UpdateTime: 2026-12-01 12:14:25
      *
      * @Param: Site|null $site 当前站点
      *
@@ -238,6 +255,9 @@ final class MonitoringDashboardDataService
      * @Param: string|null $platformKey 用户选择的平台键
      *
      * @Param: int|null $questionId 用户选择的问题 ID
+     * @Param: int|null $conversationPage 对话页码，空值返回报告明细
+     * @Param: int $conversationPerPage 每页对话数量
+     * @Param: string $conversationSearch 对话搜索词
      *
      * @Return: array<string,mixed>|null 品牌诊断摘要和明细
      *
@@ -248,7 +268,10 @@ final class MonitoringDashboardDataService
         int $ownerAdminId,
         ?int $runId,
         ?string $platformKey,
-        ?int $questionId
+        ?int $questionId,
+        ?int $conversationPage,
+        int $conversationPerPage,
+        string $conversationSearch
     ): ?array
     {
         if ((! $site instanceof Site && $ownerAdminId <= 0) || $runId === null) {
@@ -262,6 +285,7 @@ final class MonitoringDashboardDataService
                 'questions' => fn ($query) => $query
                     ->withoutGlobalScopes(['current_site', 'admin_owner'])
                     ->orderBy('sort_order')
+                    ->orderBy('id')
                     ->with([
                         'results' => fn ($resultQuery) => $resultQuery
                             ->withoutGlobalScopes(['current_site', 'admin_owner'])
@@ -329,7 +353,14 @@ final class MonitoringDashboardDataService
             'platforms' => $this->platforms($results),
             'questions' => $this->questions($selectedQuestions, $selectedPlatform),
             'sources' => $this->sources($results),
-            'conversations' => $this->conversations($selectedQuestions, $selectedPlatform),
+            ...$this->conversations(
+                $results,
+                $run->questions,
+                $workCitations['owned_source_urls'],
+                $conversationPage,
+                $conversationPerPage,
+                $conversationSearch
+            ),
             'citations' => $workCitations['items'],
             'citation_summary' => $workCitations['summary'],
             'filter_options' => [
@@ -607,66 +638,101 @@ final class MonitoringDashboardDataService
     }
 
     /**
-     * 输出当前筛选范围内最近 100 条对话，按时间从早到晚排列，正文和引用来源分别返回。
+     * 补充目标品牌指标、原始采样序号及自发作品引用标记，按提及率与时间排序后截取对话。
      *
      * @Author: cdkay
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-12-01 10:56:02
+     * @UpdateTime: 2026-12-01 12:14:25
      *
-     * @Param: Collection<int,BrandDiagnosisQuestion> $questions 当前诊断的问题
+     * @Param: Collection<int,BrandDiagnosisResult> $results 诊断筛选范围内的全部对话
+     * @Param: Collection<int,BrandDiagnosisQuestion> $questions 当前诊断的全部问题，按原始顺序排列
+     * @Param: array<int,array<string,true>> $ownedSourceUrls 按回答编号归集的自发作品链接
+     * @Param: int|null $page 对话页码，空值返回报告明细
+     * @Param: int $perPage 每页对话数量
+     * @Param: string $search 对话搜索词
      *
-     * @Param: string $platformKey 用户选择的平台键，空字符串表示全部平台
-     *
-     * @Return: list<array<string,mixed>> 对话记录
+     * @Return: array<string,mixed> 对话列表及分页信息
      *
      * @Throws: 无
      */
-    private function conversations(Collection $questions, string $platformKey): array
-    {
-        return $questions
-            ->flatMap(function ($question) use ($platformKey): Collection {
-                return $question->results
-                    ->when($platformKey !== '', fn (Collection $items): Collection => $items
-                        ->filter(fn (BrandDiagnosisResult $result): bool => $this->platformKey((string) $result->platform) === $platformKey))
-                    ->map(function (BrandDiagnosisResult $result) use ($question): array {
-                    return [
-                        'question' => (string) $question->question,
-                        'platform' => BrandDiagnosisPlatform::label((string) $result->platform),
-                        'platform_key' => $this->platformKey((string) $result->platform),
-                        'status' => (string) $result->status,
-                        'time' => $result->checked_at?->format('Y-m-d H:i') ?? $result->created_at?->format('Y-m-d H:i') ?? '',
-                        'rate' => $result->brand_mentioned ? 100 : 0,
-                        'answer' => strip_tags((string) $result->answer),
-                        'sources' => $this->conversationSources($result),
-                    ];
-                });
-            })
-            ->sortByDesc('time')
-            ->take(100)
-            ->reverse()
-            ->values()
-            ->all();
+    private function conversations(
+        Collection $results,
+        Collection $questions,
+        array $ownedSourceUrls,
+        ?int $page,
+        int $perPage,
+        string $search
+    ): array {
+        // 先按原始问题顺序生成采样序号，筛选、排序和翻页时复用该序号。
+        $samples = $questions->values()->mapWithKeys(
+            fn (BrandDiagnosisQuestion $question, int $index): array => [
+                (int) $question->id => ['question' => (string) $question->question, 'sample_index' => $index + 1],
+            ]
+        );
+        $matching = $results->when($search !== '', fn (Collection $items): Collection => $items
+            ->filter(fn (BrandDiagnosisResult $result): bool => mb_stripos(implode(' ', [
+                $samples[$result->question_id]['question'],
+                BrandDiagnosisPlatform::label((string) $result->platform),
+                strip_tags((string) $result->answer),
+            ]), $search, 0, 'UTF-8') !== false));
+        $brandMetrics = $matching->mapWithKeys(fn (BrandDiagnosisResult $result): array => [
+            $result->id => $this->diagnosisAnalytics->conversationBrandMetrics($result),
+        ]);
+
+        // 使用对话原始时间排序，编号用于稳定同一时刻的分页边界。
+        $ordered = $matching->sortBy(fn (BrandDiagnosisResult $result): array => [
+            -$brandMetrics[$result->id]['rate'],
+            ($result->checked_at ?? $result->created_at)?->getTimestamp() ?? PHP_INT_MAX,
+            (int) $result->id,
+        ]);
+        $visible = $page === null ? $ordered->take(self::REPORT_CONVERSATION_LIMIT) : $ordered->forPage($page, $perPage);
+        $payload = [
+            'conversations' => $visible->map(fn (BrandDiagnosisResult $result): array => [
+                ...$samples[$result->question_id],
+                'platform' => BrandDiagnosisPlatform::label((string) $result->platform),
+                'platform_key' => $this->platformKey((string) $result->platform),
+                'status' => (string) $result->status,
+                'time' => ($result->checked_at ?? $result->created_at)?->format('Y-m-d H:i') ?? '',
+                ...$brandMetrics[$result->id],
+                'answer' => strip_tags((string) $result->answer),
+                'sources' => $this->conversationSources($result, $ownedSourceUrls[$result->id] ?? []),
+            ])->values()->all(),
+            'conversation_count' => $results->count(),
+        ];
+
+        if ($page !== null) {
+            $total = $matching->count();
+            $payload['conversations_pagination'] = [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total,
+                'total_pages' => max(1, (int) ceil($total / $perPage)),
+            ];
+        }
+
+        return $payload;
     }
 
     /**
      * @Name: conversationSources
-     * @Description: 从当前回答已加载的引用记录中返回绝对网页链接，按完整地址去重并保持采集顺序。
+     * @Description: 返回当前回答的引用链接及自发作品标记，按完整地址去重并保持采集顺序。
      *
      * @Author: cdkay
      * @CreateTime: 2026-11-26 17:33:08
-     * @UpdateTime: 2026-11-26 17:33:08
+     * @UpdateTime: 2026-12-01 12:14:25
      *
      * @Param: BrandDiagnosisResult $result 当前平台的单条回答
-     * @Return: list<array{title:string,url:string,domain:string,type:string}> 当前回答的来源，缺少可用链接时返回空数组
+     * @Param: array<string,true> $ownedSourceUrls 当前回答中命中的自发作品链接
+     * @Return: list<array{title:string,url:string,domain:string,type:string,is_owned_work:bool}> 当前回答的来源
      * @Throws: 无
      */
-    private function conversationSources(BrandDiagnosisResult $result): array
+    private function conversationSources(BrandDiagnosisResult $result, array $ownedSourceUrls): array
     {
         return $result->sources
             ->sortBy('id')
-            ->map(static function (BrandDiagnosisSource $source): array {
+            ->map(static function (BrandDiagnosisSource $source) use ($ownedSourceUrls): array {
                 $url = trim((string) $source->url);
 
                 return [
@@ -674,6 +740,7 @@ final class MonitoringDashboardDataService
                     'url' => $url,
                     'domain' => trim((string) $source->domain) ?: (string) parse_url($url, PHP_URL_HOST),
                     'type' => trim((string) $source->source_type),
+                    'is_owned_work' => isset($ownedSourceUrls[$url]),
                 ];
             })
             ->filter(static fn (array $source): bool => Str::isUrl($source['url'], ['http', 'https']))

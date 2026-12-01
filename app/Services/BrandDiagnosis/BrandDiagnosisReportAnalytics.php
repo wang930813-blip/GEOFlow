@@ -7,7 +7,7 @@
  *
  * @Time: 17:55:45
  *
- * @UpdateTime: 2026-11-30 14:55:41
+ * @UpdateTime: 2026-12-01 11:53:20
  *
  * @Author: cdkay
  *
@@ -27,6 +27,8 @@ use Illuminate\Support\Collection;
 
 final class BrandDiagnosisReportAnalytics
 {
+    private const TARGET_SENTIMENTS = ['positive', 'neutral', 'negative'];
+
     private const SOURCE_PLATFORMS = [
         'zhihu.com' => ['知乎', 'UGC'],
         'xiaohongshu.com' => ['小红书', 'UGC'],
@@ -112,7 +114,7 @@ final class BrandDiagnosisReportAnalytics
      *
      * @Author: cdkay
      * @CreateTime: 2026-11-30 14:54:12
-     * @UpdateTime: 2026-11-30 14:54:12
+     * @UpdateTime: 2026-12-01 11:53:20
      *
      * @Param: Collection<int,BrandDiagnosisResult> $successfulResults 已按平台筛选、且已加载品牌提及的成功回答
      * @Return: array<string,int|float|null> 问题指标的计数与百分比
@@ -121,7 +123,6 @@ final class BrandDiagnosisReportAnalytics
     public function questionMetrics(Collection $successfulResults): array
     {
         $mentionCount = $top1Count = $top3Count = $positiveCount = $sentimentSampleCount = 0;
-        $sentimentValues = ['positive', 'neutral', 'negative'];
 
         foreach ($successfulResults as $result) {
             // 每条成功回答最多计入一次，兼容没有结构化提及记录的历史回答。
@@ -140,11 +141,8 @@ final class BrandDiagnosisReportAnalytics
             }
 
             // 只采用目标品牌的情感，排除未提及品牌及无法识别情感的回答。
-            $targetMention = $targetMentions->first(
-                static fn (BrandDiagnosisBrandMention $mention): bool => in_array($mention->sentiment, $sentimentValues, true)
-            );
-            $sentiment = $targetMention?->sentiment ?? $result->sentiment;
-            if (in_array($sentiment, $sentimentValues, true)) {
+            $sentiment = $this->targetSentiment($result, $targetMentions);
+            if ($sentiment !== null) {
                 $sentimentSampleCount++;
                 if ($sentiment === 'positive') {
                     $positiveCount++;
@@ -164,6 +162,56 @@ final class BrandDiagnosisReportAnalytics
             'sentiment_sample_count' => $sentimentSampleCount,
             'positive_rate' => $sentimentSampleCount > 0 ? $this->rate($positiveCount, $sentimentSampleCount) : null,
         ];
+    }
+
+    /**
+     * @Name: conversationBrandMetrics
+     * @Description: 读取单条成功回答中目标品牌的提及次数、最佳位次及情感，兼容仅有回答级字段的历史数据。
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 11:53:20
+     * @UpdateTime: 2026-12-01 11:53:20
+     * @Param: BrandDiagnosisResult $result 已加载品牌提及的诊断回答
+     * @Return: array{rate:int,mention_count:int,target_rank:int|null,target_sentiment:string|null} 逐条对话品牌指标
+     * @Throws: 无
+     */
+    public function conversationBrandMetrics(BrandDiagnosisResult $result): array
+    {
+        $targetMentions = $result->brandMentions->where('is_target_brand', true);
+        if ($result->status !== 'success' || ($targetMentions->isEmpty() && ! $result->brand_mentioned)) {
+            return ['rate' => 0, 'mention_count' => 0, 'target_rank' => null, 'target_sentiment' => null];
+        }
+
+        return [
+            'rate' => 100,
+            'mention_count' => $targetMentions->isEmpty()
+                ? (int) $result->mention_count
+                : (int) $targetMentions->sum('mention_count'),
+            'target_rank' => $this->targetRank($result, $targetMentions),
+            'target_sentiment' => $this->targetSentiment($result, $targetMentions),
+        ];
+    }
+
+    /**
+     * @Name: targetSentiment
+     * @Description: 优先采用结构化目标品牌情感，兼容历史回答字段，无法识别时返回空值。
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 11:53:20
+     * @UpdateTime: 2026-12-01 11:53:20
+     * @Param: BrandDiagnosisResult $result 诊断回答
+     * @Param: Collection<int,BrandDiagnosisBrandMention> $targetMentions 当前回答中的目标品牌提及记录
+     * @Return: string|null 正向、中性、负向情感编码或空值
+     * @Throws: 无
+     */
+    private function targetSentiment(BrandDiagnosisResult $result, Collection $targetMentions): ?string
+    {
+        $targetMention = $targetMentions->first(
+            static fn (BrandDiagnosisBrandMention $mention): bool => in_array($mention->sentiment, self::TARGET_SENTIMENTS, true)
+        );
+        $sentiment = $targetMention?->sentiment ?? $result->sentiment;
+
+        return in_array($sentiment, self::TARGET_SENTIMENTS, true) ? $sentiment : null;
     }
 
     /**

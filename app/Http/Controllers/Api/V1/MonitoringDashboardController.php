@@ -6,6 +6,7 @@
  * @Date: 2026-11-02
  *
  * @Time: 17:37:32
+ * @UpdateTime: 2026-12-01 11:39:44
  *
  * @Author: cdkay
  *
@@ -37,7 +38,8 @@ final class MonitoringDashboardController extends BaseApiController
      *      登录 是
      *
      *      分页参数：
-     *      无
+     *      page integer 可选 对话页码，默认 1，最大 1000000
+     *      per_page integer 可选 每页对话条数，默认 20，最大 100
      *
      *      筛选参数：
      *      run_id integer 可选 诊断记录编号
@@ -45,12 +47,14 @@ final class MonitoringDashboardController extends BaseApiController
      *      question_id integer 可选 诊断问题编号
      *      start_date string 可选 诊断完成起始日期，格式 YYYY-MM-DD
      *      end_date string 可选 诊断完成结束日期，格式 YYYY-MM-DD
+     *      search string 可选 对话搜索词，最长 200 字符
+     *      conversation_report boolean 可选 返回报告的前 150 条对话，默认 0
      *
      * @Author: cdkay
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-11-25 09:18:53
+     * @UpdateTime: 2026-12-01 11:39:44
      *
      * @Return: JsonResponse 当前账号及有效期、站点上下文、诊断记录、筛选选项和所选记录监测数据
      *
@@ -69,6 +73,10 @@ final class MonitoringDashboardController extends BaseApiController
             'question_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'start_date' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
             'end_date' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
+            'page' => ['sometimes', 'integer', 'min:1', 'max:1000000'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'search' => ['sometimes', 'nullable', 'string', 'max:200'],
+            'conversation_report' => ['sometimes', 'boolean'],
         ]);
         $startDate = $validated['start_date'] ?? null;
         $endDate = $validated['end_date'] ?? null;
@@ -87,6 +95,7 @@ final class MonitoringDashboardController extends BaseApiController
         ];
         $site = $currentSite->get();
         $accountValidity = $this->accountValidity($admin, $site instanceof Site ? $site : null);
+        $reportConversations = $request->boolean('conversation_report');
 
         return $this->success($request, [
             'account' => [
@@ -100,7 +109,14 @@ final class MonitoringDashboardController extends BaseApiController
                 'id' => (int) $site->id,
                 'name' => (string) $site->name,
             ] : null,
-            'dashboard' => $dashboardData->build($admin, $site, $filters),
+            'dashboard' => $dashboardData->build(
+                $admin,
+                $site,
+                $filters,
+                conversationPage: $reportConversations ? null : (int) ($validated['page'] ?? 1),
+                conversationPerPage: (int) ($validated['per_page'] ?? MonitoringDashboardDataService::CONVERSATIONS_PER_PAGE),
+                conversationSearch: $reportConversations ? '' : trim($validated['search'] ?? ''),
+            ),
         ]);
     }
 

@@ -7,7 +7,7 @@
  *
  * @Time: 12:11:31
  *
- * @UpdateTime: 2026-12-01 10:56:02
+ * @UpdateTime: 2026-12-01 12:14:25
  *
  * @Author: cdkay
  *
@@ -41,7 +41,7 @@ final class OpenPlatformDataController extends BaseApiController
 {
     /**
      * 报告数据
-     * 返回与新版监测中心报告导出相同筛选范围内的报告数据，包含逐题指标及按时间从早到晚排列的最近对话。
+     * 返回监测中心报告数据，包含逐题指标和按提及率降序、时间升序排列的前 150 条对话。
      *
      * @Url [GET] /api/v1/open-platform/report
      *      登录 是
@@ -57,7 +57,7 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @CreateTime: 2026-11-19 12:11:31
      *
-     * @UpdateTime: 2026-12-01 10:35:58
+     * @UpdateTime: 2026-12-01 11:39:44
      *
      * @Return JsonResponse 筛选条件、诊断记录摘要和完整报告明细
      *
@@ -192,9 +192,16 @@ final class OpenPlatformDataController extends BaseApiController
 
     /**
      * AI 对话记录
-     * 返回当前筛选范围内最近 100 条平台问答，按时间从早到晚排列。每条回答使用 answer 字符串及独立的 sources 数组。
+     * 按提及率降序、时间升序分页返回平台问答，包含采样序号、目标品牌提及次数、名次及情感。
+     * 每条引用来源通过 is_owned_work 标记是否命中当前账号的已发布作品。
      * @Url [GET] /api/v1/open-platform/conversations
      *      登录 是
+     *
+     *      分页参数：
+     *      page integer 可选 页码，默认 1，最大 1000000
+     *      per_page integer 可选 每页条数，默认 20，最大 100
+     *
+     *      筛选参数：
      *      run_id integer 可选 诊断记录编号；未传时使用日期范围内最新的已完成记录
      *      platform string 可选 平台键
      *      question_id integer 可选 诊断问题编号
@@ -203,9 +210,9 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-12-01 10:35:58
+     * @UpdateTime: 2026-12-01 12:14:25
      *
-     * @Return JsonResponse 筛选条件、诊断摘要和含各条回答来源的 AI 对话列表
+     * @Return JsonResponse 筛选条件、诊断摘要、AI 对话列表及分页信息
      * @Throws ApiException|ValidationException 令牌权限不足、记录越权或筛选参数无效
      */
     public function conversations(
@@ -213,13 +220,25 @@ final class OpenPlatformDataController extends BaseApiController
         CurrentSite $currentSite,
         MonitoringDashboardDataService $dashboardData
     ): JsonResponse {
-        $dashboard = $this->filteredDashboard($request, $currentSite, $dashboardData);
+        $validated = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1', 'max:1000000'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+        $page = (int) ($validated['page'] ?? 1);
+        $perPage = (int) ($validated['per_page'] ?? MonitoringDashboardDataService::CONVERSATIONS_PER_PAGE);
+        $dashboard = $this->filteredDashboard($request, $currentSite, $dashboardData, $page, $perPage);
         $diagnosis = $dashboard['latest_diagnosis'] ?? null;
 
         return $this->success($request, [
             'filters' => $dashboard['filters'] ?? [],
             'diagnosis' => $this->diagnosisMetadata($diagnosis),
             'items' => $diagnosis['conversations'] ?? [],
+            'pagination' => $diagnosis['conversations_pagination'] ?? [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => 0,
+                'total_pages' => 1,
+            ],
         ]);
     }
 
@@ -336,21 +355,25 @@ final class OpenPlatformDataController extends BaseApiController
      * @Description: 统一开放平台诊断分析接口的授权范围、筛选校验和站点边界。
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-12-01 10:56:02
+     * @UpdateTime: 2026-12-01 11:39:44
      * @Param: Request $request 当前接口请求
      * @Param: CurrentSite $currentSite 当前站点上下文
      * @Param: MonitoringDashboardDataService $dashboardData 监测中心数据服务
+     * @Param: int|null $conversationPage 对话页码，空值使用报告明细
+     * @Param: int $conversationPerPage 每页对话数量
      * @Return array<string,mixed> 当前账号与站点范围内的标准化监测中心数据
      * @Throws ApiException|ValidationException 记录、问题、平台越权或筛选参数无效
      */
     private function filteredDashboard(
         Request $request,
         CurrentSite $currentSite,
-        MonitoringDashboardDataService $dashboardData
+        MonitoringDashboardDataService $dashboardData,
+        ?int $conversationPage = null,
+        int $conversationPerPage = MonitoringDashboardDataService::CONVERSATIONS_PER_PAGE
     ): array {
         [$application, $admin, $site] = $this->openPlatformContext($request, $currentSite);
         $filters = $this->validateReportFilters($request);
-        $dashboard = $dashboardData->build($admin, $site, $filters);
+        $dashboard = $dashboardData->build($admin, $site, $filters, $conversationPage, $conversationPerPage);
         $records = collect($dashboard['diagnosis_records'] ?? []);
 
         if (isset($filters['run_id']) && ! $records->contains('id', $filters['run_id'])) {

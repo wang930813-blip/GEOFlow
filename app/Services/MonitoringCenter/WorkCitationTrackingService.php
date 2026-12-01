@@ -4,6 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 11:19:03
+ * @UpdateTime: 2026-12-01 12:14:25
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -27,16 +28,16 @@ final class WorkCitationTrackingService
 {
     /**
      * @Name: track
-     * @Description: 按正式发布地址匹配已确认的引用，同一回答中同篇文章只计一次。
+     * @Description: 按正式发布地址匹配已确认的引用，记录每条命中的引用链接，同一回答中同篇文章只计一次。
      * @Author: cdkay
      * @CreateTime: 2026-11-30 11:19:03
-     * @UpdateTime: 2026-11-30 11:27:55
+     * @UpdateTime: 2026-12-01 12:14:25
      * @Param: BrandDiagnosisRun $run 当前已授权的诊断
      * @Param: Site|null $site 当前诊断站点
      * @Param: int $ownerAdminId 当前账号
      * @Param: Collection<int,BrandDiagnosisResult> $results 已筛选的回答
      * @Param: Collection<int,BrandDiagnosisQuestion> $questions 已筛选的问题
-     * @Return: array{items:list<array<string,mixed>>,summary:array<string,int>} 作品引用和真实计数
+     * @Return: array{items:list<array<string,mixed>>,summary:array<string,int>,owned_source_urls:array<int,array<string,true>>} 作品引用、统计与每条回答的自发作品链接
      * @Throws: 无
      */
     public function track(
@@ -48,11 +49,16 @@ final class WorkCitationTrackingService
     ): array {
         $items = [];
         $candidates = [];
+        $ownedSourceUrls = [];
         $siteId = (int) $run->site_id;
         $runOwnerId = (int) $run->owner_admin_id;
         $ownerAdminId = $ownerAdminId ?: $runOwnerId;
         if ($siteId <= 0 || $ownerAdminId <= 0 || ($runOwnerId > 0 && $runOwnerId !== $ownerAdminId)) {
-            return ['items' => [], 'summary' => ['citation_count' => 0, 'article_count' => 0, 'platform_count' => 0]];
+            return [
+                'items' => [],
+                'summary' => ['citation_count' => 0, 'article_count' => 0, 'platform_count' => 0],
+                'owned_source_urls' => [],
+            ];
         }
 
         foreach ($results->where('status', 'success') as $result) {
@@ -95,6 +101,8 @@ final class WorkCitationTrackingService
                 $articleId = $work['article_id'];
                 $resultId = (int) $result->id;
                 $questionId = (int) $result->question_id;
+                // 同篇作品可以命中多条来源链接，链接标记独立于作品追踪去重。
+                $ownedSourceUrls[$resultId][$match['url']] = true;
                 $items[$resultId.':'.$articleId] ??= [
                     ...$work,
                     'run_id' => (int) $run->id,
@@ -123,6 +131,7 @@ final class WorkCitationTrackingService
 
         return [
             'items' => $rows->all(),
+            'owned_source_urls' => $ownedSourceUrls,
             'summary' => [
                 'citation_count' => $rows->count(),
                 'article_count' => $articleCounts->count(),

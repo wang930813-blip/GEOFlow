@@ -4,6 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-16
  * @Time: 16:16:41
+ * @UpdateTime: 2026-12-01 12:14:25
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -880,10 +881,10 @@ final class MonitoringReportPdfService
 
     /**
      * @Name: conversationSection
-     * @Description: 逐条绘制平台回答、问题、回答状态、提及率及当前回答的引用链接。
+     * @Description: 逐条绘制平台回答及引用链接，注明命中当前账号已发布作品的来源。
      * @Author: cdkay
      * @CreateTime: 2026-11-16 16:16:41
-     * @UpdateTime: 2026-11-26 17:33:08
+     * @UpdateTime: 2026-12-01 12:14:25
      * @Param list<array<string,mixed>> $conversations AI 平台回答记录
      * @Return string 对话明细区 HTML
      * @Throws \RuntimeException TCPDF 无法处理回答内容时抛出异常
@@ -901,7 +902,8 @@ final class MonitoringReportPdfService
                 $url = $this->safeUrl((string) ($source['url'] ?? ''));
                 if ($url !== '') {
                     $label = (string) ($source['title'] ?? '') ?: $url;
-                    $sourceLinks[] = '<a href="'.$this->escape($url).'">'.$this->escape($label).'</a>';
+                    $ownedWork = ($source['is_owned_work'] ?? false) === true ? ' <b>自发作品</b>' : '';
+                    $sourceLinks[] = '<a href="'.$this->escape($url).'">'.$this->escape($label).'</a>'.$ownedWork;
                 }
             }
             $html .= '<table width="100%" border="0" cellpadding="0" cellspacing="0">'
