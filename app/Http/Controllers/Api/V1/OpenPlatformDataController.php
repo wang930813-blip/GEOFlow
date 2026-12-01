@@ -7,7 +7,7 @@
  *
  * @Time: 12:11:31
  *
- * @UpdateTime: 2026-12-01 14:33:05
+ * @UpdateTime: 2026-12-01 15:05:25
  *
  * @Author: cdkay
  *
@@ -42,7 +42,7 @@ final class OpenPlatformDataController extends BaseApiController
 {
     /**
      * 报告数据
-     * 返回监测中心报告数据，包含逐题指标、各模型信源和按提及率降序、时间升序排列的前 150 条对话。
+     * 返回报告数据，包括逐题指标、模型信源、域名引用明细和排序后的前 150 条对话。
      *
      * @Url [GET] /api/v1/open-platform/report
      *      登录 是
@@ -58,7 +58,7 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @CreateTime: 2026-11-19 12:11:31
      *
-     * @UpdateTime: 2026-12-01 14:33:05
+     * @UpdateTime: 2026-12-01 15:05:25
      *
      * @Return JsonResponse 筛选条件、诊断记录摘要和完整报告明细
      *

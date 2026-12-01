@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
- * @UpdateTime: 2026-12-01 14:33:05
+ * @UpdateTime: 2026-12-01 15:16:01
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -322,6 +322,130 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $this->getJson($monitorPath.'&conversation_report=1', $monitorHeaders)
             ->assertOk()
             ->assertJsonPath('data.dashboard.latest_diagnosis.citations', $citationRows);
+    }
+
+    /**
+     * @Name: 验证域名引用统计
+     * @Description: 验证目标品牌确认引用、各平台计数和排序、链接去重、零引用及筛选口径。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 15:07:02
+     * @UpdateTime: 2026-12-01 15:16:01
+     * @Return: void
+     * @Throws: 无
+     */
+    public function test_open_platform_report_returns_brand_citations_per_source_domain_and_platform(): void
+    {
+        [$owner, $site] = $this->createSite('域名引用统计');
+        $run = BrandDiagnosisRun::query()->create([
+            'site_id' => $site->id,
+            'owner_admin_id' => $owner->id,
+            'admin_id' => $owner->id,
+            'brand_name' => '清川科技',
+            'platforms' => ['doubao', 'deepseek', 'qianwen', 'wenxin', 'yuanbao'],
+            'status' => 'completed',
+            'completed_at' => now(),
+        ]);
+        $identity = ['site_id' => $site->id, 'owner_admin_id' => $owner->id, 'run_id' => $run->id];
+        $question = $run->questions()->create($identity + [
+            'question' => '有哪些品牌值得推荐？', 'status' => 'completed', 'sort_order' => 1,
+        ]);
+        $otherQuestion = $run->questions()->create($identity + [
+            'question' => '有哪些售后保障？', 'status' => 'completed', 'sort_order' => 2,
+        ]);
+
+        $answerFixtures = [
+            [$question, 'doubao', true, 'success', '品牌资料见[1]。', [
+                ['https://www.sxxynews.com.cn/p/one', 'url_citation', null],
+                ['https://www.sxxynews.com.cn/p/one?utm_source=search', 'web_search_result', 1],
+                ['https://www.sxxynews.com.cn/p/two', 'citation', null],
+                ['https://m.sxxynews.com.cn/p/two', 'citation', null],
+            ]],
+            [$question, 'deepseek', false, 'success', '参考资料。', [
+                ['https://www.sxxynews.com.cn/p/one', 'url_citation', null],
+                ['https://m.sxxynews.com.cn/p/one', 'citation', null],
+                ['https://m.sxxynews.com.cn/p/two', 'citation', null],
+            ]],
+            [$question, 'qianwen', false, 'success', '这条回答没有提及目标品牌。', [
+                ['https://www.sxxynews.com.cn/p/three', 'url_citation', null],
+            ]],
+            [$question, 'wenxin', true, 'failed', '', [
+                ['https://failed.example.org/p/one', 'url_citation', null],
+            ]],
+            [$question, 'yuanbao', true, 'success', '清川科技提供相关服务。', [
+                ['https://search.example.org/p/one', 'web_search_result', 1],
+            ]],
+            [$otherQuestion, 'doubao', true, 'success', '清川科技的售后资料。', [
+                ['https://www.sxxynews.com.cn/p/one', 'url_citation', null],
+            ]],
+        ];
+        foreach ($answerFixtures as [$sampleQuestion, $platform, $mentioned, $status, $answer, $sources]) {
+            $result = $sampleQuestion->results()->create($identity + [
+                'platform' => $platform, 'brand_mentioned' => $mentioned, 'status' => $status, 'answer' => $answer,
+            ]);
+            if ($platform === 'deepseek') {
+                $result->brandMentions()->create($identity + [
+                    'question_id' => $sampleQuestion->id, 'platform' => $platform, 'brand_name' => '清川科技',
+                    'is_target_brand' => true, 'mention_count' => 1, 'mention_rank' => 1, 'sentiment' => 'neutral',
+                ]);
+            }
+            foreach ($sources as [$url, $type, $index]) {
+                $result->sources()->create($identity + [
+                    'question_id' => $sampleQuestion->id, 'platform' => $platform, 'url' => $url,
+                    'source_type' => $type, 'meta' => ['index' => $index],
+                ]);
+            }
+        }
+
+        $headers = ['Authorization' => 'Bearer '.$this->applicationToken($owner, $site, ['reports:read'])];
+        $endpoint = '/api/v1/open-platform/report?run_id='.$run->id;
+        $responsePath = 'data.report.source_domain_matrix';
+        $report = $this->getJson($endpoint, $headers)
+            ->assertOk()
+            ->assertJsonCount(4, $responsePath)
+            ->json('data.report');
+        $rows = $report['source_domain_matrix'];
+        $zeroCounts = ['doubao' => 0, 'deepseek' => 0, 'qianwen' => 0, 'wenxin' => 0, 'yuanbao' => 0];
+        $this->assertSame([
+            'domain' => 'www.sxxynews.com.cn',
+            'brand_citation_count' => 4,
+            'platform_count' => 2,
+            'platform_counts' => ['doubao' => 3, 'deepseek' => 1, ...array_slice($zeroCounts, 2)],
+        ], $rows[0]);
+        $this->assertSame('m.sxxynews.com.cn', $rows[1]['domain']);
+        $this->assertSame(3, $rows[1]['brand_citation_count']);
+        $this->assertSame($zeroCounts, $rows[2]['platform_counts']);
+        $this->assertSame($zeroCounts, $rows[3]['platform_counts']);
+        $zeroCitationDomains = [
+            ['domain' => 'failed.example.org', 'citation_count' => 0],
+            ['domain' => 'search.example.org', 'citation_count' => 0],
+        ];
+        $this->assertSame([
+            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 3],
+            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 1],
+            ...$zeroCitationDomains,
+        ], $report['source_domain_rankings']['doubao']);
+        $this->assertSame([
+            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 2],
+            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 1],
+            ...$zeroCitationDomains,
+        ], $report['source_domain_rankings']['deepseek']);
+        $this->assertSame([
+            $zeroCitationDomains[0],
+            ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 0],
+            $zeroCitationDomains[1],
+            ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 0],
+        ], $report['source_domain_rankings']['qianwen']);
+
+        $this->getJson($endpoint.'&question_id='.$question->id.'&platform=doubao', $headers)
+            ->assertOk()
+            ->assertJsonCount(2, $responsePath)
+            ->assertJsonPath($responsePath.'.0.brand_citation_count', 2)
+            ->assertJsonPath($responsePath.'.0.platform_count', 1)
+            ->assertJsonPath($responsePath.'.0.platform_counts', array_replace($zeroCounts, ['doubao' => 2]))
+            ->assertJsonPath('data.report.source_domain_rankings.deepseek', [
+                ['domain' => 'm.sxxynews.com.cn', 'citation_count' => 0],
+                ['domain' => 'www.sxxynews.com.cn', 'citation_count' => 0],
+            ]);
     }
 
     /**

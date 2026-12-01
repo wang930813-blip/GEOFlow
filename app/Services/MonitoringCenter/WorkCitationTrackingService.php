@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 11:19:03
- * @UpdateTime: 2026-12-01 14:33:05
+ * @UpdateTime: 2026-12-01 15:05:25
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -155,12 +155,12 @@ final class WorkCitationTrackingService
 
     /**
      * @Name: confirmedSources
-     * @Description: 提取单条回答中的显式引用和有正文证据的检索来源，保留链接及引用编号。
+     * @Description: 提取单条回答中已确认的引用，保留链接、域名和引用编号。
      * @Author: cdkay
      * @CreateTime: 2026-12-01 14:33:05
-     * @UpdateTime: 2026-12-01 14:33:05
+     * @UpdateTime: 2026-12-01 15:05:25
      * @Param: BrandDiagnosisResult $result 已预载来源的成功回答
-     * @Return: list<array{key:string,url:string,index:string}> 已确认引用的来源及链接归一化键
+     * @Return: list<array{key:string,url:string,domain:string,index:string}> 已确认引用的来源及链接归一化键
      * @Throws: 无
      */
     public function confirmedSources(BrandDiagnosisResult $result): array
@@ -188,7 +188,12 @@ final class WorkCitationTrackingService
             if (in_array($type, ['url_citation', 'citation'], true)
                 || in_array($index, $markers[1], true)
                 || in_array($key, $answerUrls, true)) {
-                $confirmed[] = ['key' => $key, 'url' => $url, 'index' => $index];
+                $confirmed[] = [
+                    'key' => $key,
+                    'url' => $url,
+                    'domain' => (string) $source->domain,
+                    'index' => $index,
+                ];
             }
         }
 

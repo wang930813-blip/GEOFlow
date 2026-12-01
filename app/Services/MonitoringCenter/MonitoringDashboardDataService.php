@@ -7,7 +7,7 @@
  *
  * @Time: 17:37:32
  *
- * @UpdateTime: 2026-12-01 14:33:05
+ * @UpdateTime: 2026-12-01 15:16:01
  *
  * @Author: cdkay
  *
@@ -254,7 +254,7 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-12-01 14:33:05
+     * @UpdateTime: 2026-12-01 15:12:27
      *
      * @Param: Site|null $site 当前站点
      *
@@ -349,6 +349,11 @@ final class MonitoringDashboardDataService
                 ->filter(fn (BrandDiagnosisResult $result): bool => $this->platformKey((string) $result->platform) === $selectedPlatform))
             ->values();
         $workCitations = $this->workCitationTracking->track($run, $site, $ownerAdminId, $results, $selectedQuestions, $citationOptions);
+        $confirmedSources = $results->where('status', 'success')
+            ->mapWithKeys(fn (BrandDiagnosisResult $result): array => [
+                $result->id => collect($this->workCitationTracking->confirmedSources($result))->uniqueStrict('key'),
+            ]);
+        $sourceDomainMatrix = $this->sourceDomainMatrix($results, $confirmedSources);
 
         return [
             'id' => (int) $run->id,
@@ -365,7 +370,9 @@ final class MonitoringDashboardDataService
             'platforms' => $this->platforms($results),
             'questions' => $this->questions($selectedQuestions, $selectedPlatform),
             'sources' => $this->sources($results),
-            'platform_sources' => $this->platformSources($results),
+            'platform_sources' => $this->platformSources($results, $confirmedSources),
+            'source_domain_matrix' => $sourceDomainMatrix,
+            'source_domain_rankings' => $this->sourceDomainRankings($sourceDomainMatrix),
             ...$this->conversations(
                 $results,
                 $run->questions,
@@ -387,27 +394,53 @@ final class MonitoringDashboardDataService
     }
 
     /**
+     * @Name: sourceDomainRankings
+     * @Description: 按各模型的引用次数降序列出全部域名，保留零引用域名，同次数按域名升序。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 15:12:27
+     * @UpdateTime: 2026-12-01 15:16:01
+     * @Param: list<array{domain:string,brand_citation_count:int,platform_count:int,platform_counts:array<string,int>}> $domainRows 当前筛选范围内的域名引用统计
+     * @Return: array<string,list<array{domain:string,citation_count:int}>> 按平台键索引的域名排名
+     * @Throws: 无
+     */
+    private function sourceDomainRankings(array $domainRows): array
+    {
+        $rankings = array_fill_keys(BrandDiagnosisPlatform::keys(), []);
+        foreach ($domainRows as $row) {
+            foreach ($row['platform_counts'] as $platform => $count) {
+                $rankings[$platform][] = ['domain' => $row['domain'], 'citation_count' => $count];
+            }
+        }
+
+        return array_map(
+            static fn (array $rows): array => collect($rows)->sortBy([['citation_count', 'desc'], ['domain', 'asc']])->values()->all(),
+            $rankings
+        );
+    }
+
+    /**
      * @Name: platformSources
      * @Description: 按模型统计成功回答、含引用回答、引用次数和域名分布，同一回答的相同链接只计一次。
      * @Author: cdkay
      * @CreateTime: 2026-12-01 14:33:05
-     * @UpdateTime: 2026-12-01 14:33:05
+     * @UpdateTime: 2026-12-01 15:05:25
      * @Param: Collection<int,BrandDiagnosisResult> $results 当前筛选范围内预载来源的回答
+     * @Param: Collection<int,Collection<int,array{key:string,url:string,domain:string,index:string}>> $confirmedSources 每条成功回答去重后的确认引用
      * @Return: list<array<string,mixed>> 各模型的信源统计和引用最多的域名
      * @Throws: 无
      */
-    private function platformSources(Collection $results): array
+    private function platformSources(Collection $results, Collection $confirmedSources): array
     {
         return $results
             ->groupBy(fn (BrandDiagnosisResult $result): string => $this->platformKey((string) $result->platform))
-            ->map(function (Collection $platformResults, string $platform): array {
+            ->map(function (Collection $platformResults, string $platform) use ($confirmedSources): array {
                 $answers = $platformResults->where('status', 'success');
                 $citedAnswerCount = 0;
                 $citationCount = 0;
                 $domains = [];
 
                 foreach ($answers as $answer) {
-                    $sources = collect($this->workCitationTracking->confirmedSources($answer))->uniqueStrict('key');
+                    $sources = $confirmedSources->get($answer->id);
                     $citedAnswerCount += (int) $sources->isNotEmpty();
                     $citationCount += $sources->count();
                     foreach ($sources as $source) {
@@ -435,6 +468,74 @@ final class MonitoringDashboardDataService
             })
             ->values()
             ->all();
+    }
+
+    /**
+     * @Name: sourceDomainMatrix
+     * @Description: 按域名统计提及目标品牌的成功回答中各模型的确认引用，保留零引用域名。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 15:05:25
+     * @UpdateTime: 2026-12-01 15:05:25
+     * @Param: Collection<int,BrandDiagnosisResult> $results 当前筛选范围内预载引用和品牌提及的回答
+     * @Param: Collection<int,Collection<int,array{key:string,url:string,domain:string,index:string}>> $confirmedSources 每条成功回答去重后的确认引用
+     * @Return: list<array{domain:string,brand_citation_count:int,platform_count:int,platform_counts:array<string,int>}> 域名及各模型引用统计
+     * @Throws: 无
+     */
+    private function sourceDomainMatrix(Collection $results, Collection $confirmedSources): array
+    {
+        $domains = [];
+        $emptyCounts = array_fill_keys(BrandDiagnosisPlatform::keys(), 0);
+        foreach ($results as $result) {
+            // 为当前范围内返回过的域名建立行，引用证据缺失时保留 0。
+            foreach ($result->sources as $source) {
+                $domain = $this->sourceHostname((string) $source->domain, (string) $source->url);
+                if ($domain !== '') {
+                    $domains[$domain] ??= $emptyCounts;
+                }
+            }
+
+            $sources = $confirmedSources->get($result->id);
+            if ($sources === null || $sources->isEmpty() || $this->diagnosisAnalytics->conversationBrandMetrics($result)['rate'] === 0) {
+                continue;
+            }
+
+            $platform = $this->platformKey((string) $result->platform);
+            foreach ($sources as $source) {
+                $domain = $this->sourceHostname($source['domain'], $source['url']);
+                if ($domain !== '') {
+                    $domains[$domain][$platform] = ($domains[$domain][$platform] ?? 0) + 1;
+                }
+            }
+        }
+
+        return collect($domains)
+            ->map(static fn (array $counts, string $domain): array => [
+                'domain' => $domain,
+                'brand_citation_count' => array_sum($counts),
+                'platform_count' => count(array_filter($counts)),
+                'platform_counts' => $counts,
+            ])
+            ->sortBy([['brand_citation_count', 'desc'], ['domain', 'asc']])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @Name: sourceHostname
+     * @Description: 优先读取已存域名，缺失时取来源链接的主机名，保留各子域名。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 15:05:25
+     * @UpdateTime: 2026-12-01 15:05:25
+     * @Param: string $domain 已保存的来源域名
+     * @Param: string $url 完整来源链接
+     * @Return: string 归一化后的域名，无法读取时为空
+     * @Throws: 无
+     */
+    private function sourceHostname(string $domain, string $url): string
+    {
+        $host = rtrim(strtolower(trim($domain)), '.');
+
+        return $host !== '' ? $host : rtrim(strtolower((string) parse_url(trim($url), PHP_URL_HOST)), '.');
     }
 
     /**
