@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 09:39:19
- * @UpdateTime: 2026-12-01 12:15:36
+ * @UpdateTime: 2026-12-01 12:37:12
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -136,10 +136,10 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
 
     /**
      * @Name: 验证引用与自有已发布文章的归因
-     * @Description: 验证开放平台作品归因及对话来源标记，覆盖官网、媒资、租户隔离及重复引用。
+     * @Description: 验证完整作品清单、零引用、分页、租户隔离及对话来源标记。
      * @Author: cdkay
      * @CreateTime: 2026-11-30 11:24:55
-     * @UpdateTime: 2026-12-01 12:15:36
+     * @UpdateTime: 2026-12-01 12:37:12
      * @Return: void
      * @Throws: 无
      */
@@ -147,9 +147,16 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
     {
         [$owner, $site] = $this->createSite('作品所有者');
         [$otherOwner, $otherSite] = $this->createSite('外部作品所有者');
+        $password = Str::random(32);
+        $owner->forceFill(['role' => 'direct_admin', 'password' => $password])->save();
+        $site->members()->attach($owner->id, ['role' => 'owner']);
         $article = $this->createArticle($site, $owner, '自有文章');
         $article->update(['status' => 'published', 'published_at' => now()->subDay()]);
+        $unquoted = $this->createArticle($site, $owner, '零引用作品');
+        $unquoted->update(['title' => '尚未引用的官网作品', 'status' => 'published', 'published_at' => now()->subDay()]);
+        $mediaOnly = $this->createArticle($site, $owner, '仅在媒体发布的作品');
         $otherArticle = $this->createArticle($otherSite, $otherOwner, '外部文章');
+        $otherArticle->update(['status' => 'published', 'published_at' => now()->subDay()]);
         $resource = MediaResource::query()->create([
             'source_type' => MediaResource::SOURCE_WEBSITE,
             'external_resource_id' => 'work-citation-source',
@@ -176,6 +183,11 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $publication->replicate()->fill([
             'status' => 'publishing',
             'published_url' => 'https://news.example.com/view?id=5',
+        ])->save();
+        $publication->replicate()->fill([
+            'article_id' => $mediaOnly->id,
+            'title_snapshot' => '尚未引用的投稿作品',
+            'published_url' => 'https://news.example.com/view?id=58',
         ])->save();
 
         $run = BrandDiagnosisRun::query()->create([
@@ -211,12 +223,14 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $headers = ['Authorization' => 'Bearer '.$token];
         $endpoint = '/api/v1/open-platform/citations?run_id='.$run->id;
 
-        $this->getJson($endpoint, $headers)
+        $citationRows = $this->getJson($endpoint, $headers)
             ->assertOk()
-            ->assertJsonCount(2, 'data.items')
+            ->assertJsonCount(4, 'data.items')
+            ->assertJsonPath('data.pagination', ['page' => 1, 'per_page' => 20, 'total' => 4, 'total_pages' => 1])
             ->assertJsonPath('data.summary.citation_count', 2)
             ->assertJsonPath('data.summary.article_count', 1)
             ->assertJsonPath('data.summary.platform_count', 2)
+            ->assertJsonPath('data.summary.published_article_count', 3)
             ->assertJsonPath('data.items.0.article_id', (int) $article->id)
             ->assertJsonPath('data.items.0.article_citation_count', 2)
             ->assertJsonPath('data.items.0.question_id', (int) $question->id)
@@ -225,11 +239,33 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
             ->assertJsonPath('data.items.0.answer', $answer->answer)
             ->assertJsonPath('data.items.0.publication_url', $publication->published_url)
             ->assertJsonPath('data.items.0.citation_index', 1)
-            ->assertJsonPath('data.items.1.category', '自有官网');
+            ->assertJsonPath('data.items.1.category', '自有官网')
+            ->assertJsonPath('data.items.2.article_id', $mediaOnly->id)
+            ->assertJsonPath('data.items.2.article_citation_count', 0)
+            ->assertJsonPath('data.items.3.article_id', $unquoted->id)
+            ->assertJsonPath('data.items.3.article_citation_count', 0)
+            ->assertJsonPath('data.items.3.result_id', null)
+            ->json('data.items');
 
         $this->getJson($endpoint.'&platform=qianwen', $headers)
             ->assertOk()
-            ->assertJsonCount(0, 'data.items')
+            ->assertJsonCount(3, 'data.items')
+            ->assertJsonPath('data.items.2.article_citation_count', 0)
+            ->assertJsonPath('data.summary.citation_count', 0);
+
+        $this->getJson($endpoint.'&page=2&per_page=2', $headers)
+            ->assertOk()
+            ->assertJsonPath('data.items', array_slice($citationRows, 2))
+            ->assertJsonPath('data.pagination', ['page' => 2, 'per_page' => 2, 'total' => 4, 'total_pages' => 2]);
+        $this->getJson($endpoint.'&search='.rawurlencode('官网作品'), $headers)
+            ->assertOk()
+            ->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.items.0.article_id', $unquoted->id);
+        $this->getJson('/api/v1/open-platform/citations?start_date='.now()->addDay()->format('Y-m-d'), $headers)
+            ->assertOk()
+            ->assertJsonCount(3, 'data.items')
+            ->assertJsonPath('data.diagnosis', null)
+            ->assertJsonPath('data.items.0.run_id', null)
             ->assertJsonPath('data.summary.citation_count', 0);
 
         $conversations = $this->getJson('/api/v1/open-platform/conversations?run_id='.$run->id, $headers)
@@ -246,10 +282,25 @@ class OpenPlatformMediaSubmissionsTest extends TestCase
         $this->assertTrue($sourcesByPlatform->get('doubao')[0]['is_owned_work']);
         $this->assertFalse($sourcesByPlatform->get('qianwen')[0]['is_owned_work']);
 
-        $reportConversations = $this->getJson('/api/v1/open-platform/report?run_id='.$run->id, $headers)
+        $report = $this->getJson('/api/v1/open-platform/report?run_id='.$run->id, $headers)
             ->assertOk()
-            ->json('data.report.conversations');
-        $this->assertSame($conversations, $reportConversations);
+            ->json('data.report');
+        $this->assertSame($conversations, $report['conversations']);
+        $this->assertSame($citationRows, $report['citations']);
+
+        $monitorToken = $this->postJson('/api/v1/monitor/auth/login', [
+            'username' => $owner->username,
+            'password' => $password,
+        ])->assertOk()->json('data.token');
+        $monitorHeaders = ['Authorization' => 'Bearer '.$monitorToken];
+        $monitorPath = '/api/v1/monitor/dashboard?run_id='.$run->id;
+        $this->getJson($monitorPath.'&citation_page=2&citation_per_page=2', $monitorHeaders)
+            ->assertOk()
+            ->assertJsonPath('data.dashboard.latest_diagnosis.citations', array_slice($citationRows, 2))
+            ->assertJsonPath('data.dashboard.latest_diagnosis.citations_pagination.total_pages', 2);
+        $this->getJson($monitorPath.'&conversation_report=1', $monitorHeaders)
+            ->assertOk()
+            ->assertJsonPath('data.dashboard.latest_diagnosis.citations', $citationRows);
     }
 
     /**

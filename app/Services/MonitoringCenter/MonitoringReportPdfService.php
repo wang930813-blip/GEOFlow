@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-16
  * @Time: 16:16:41
- * @UpdateTime: 2026-12-01 12:14:25
+ * @UpdateTime: 2026-12-01 12:35:26
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -14,6 +14,7 @@
 
 namespace App\Services\MonitoringCenter;
 
+use Generator;
 use TCPDF;
 
 final class MonitoringReportPdfService
@@ -196,7 +197,7 @@ final class MonitoringReportPdfService
             ['成功回答', $successfulAnswers.' 条'],
             ['监测平台', count((array) ($diagnosis['platforms'] ?? [])).' 个'],
             ['引用来源', count((array) ($diagnosis['sources'] ?? [])).' 条'],
-            ['作品引用', count((array) ($diagnosis['citations'] ?? [])).' 条'],
+            ['作品引用', (int) ($diagnosis['citation_summary']['citation_count'] ?? 0).' 次'],
         ]), true, false, true, false, '');
     }
 
@@ -391,7 +392,7 @@ final class MonitoringReportPdfService
      * @UpdateTime: 2026-11-17 15:41:05
      * @Param TCPDF $pdf 当前 PDF 文档实例
      * @Param string $title 章节名称
-     * @Param string $html 章节正文 HTML
+     * @Param string|Generator<int,string> $html 章节正文或逐批生成的 HTML
      * @Param float|null $cellHeightRatio 可选的单元格文本行高比例
      * @Return void
      * @Throws \RuntimeException TCPDF 无法绘制章节内容时抛出异常
@@ -399,7 +400,7 @@ final class MonitoringReportPdfService
     private function writeSection(
         TCPDF $pdf,
         string $title,
-        string $html,
+        string|Generator $html,
         array &$tocEntries,
         ?float $cellHeightRatio = null
     ): void
@@ -426,7 +427,9 @@ final class MonitoringReportPdfService
         }
 
         try {
-            $pdf->writeHTML($html, true, false, true, false, '');
+            foreach (is_string($html) ? [$html] : $html as $block) {
+                $pdf->writeHTML($block, true, false, true, false, '');
+            }
         } finally {
             $pdf->setCellHeightRatio($originalCellHeightRatio);
         }
@@ -932,34 +935,44 @@ final class MonitoringReportPdfService
 
     /**
      * @Name: citationSection
-     * @Description: 绘制已确认的作品引用和关联问题，并将来源地址输出为 PDF 可点击链接。
+     * @Description: 分批绘制全部已发布作品的引用明细和零引用记录，输出可点击链接。
      * @Author: cdkay
      * @CreateTime: 2026-11-16 16:16:41
-     * @UpdateTime: 2026-11-30 11:31:53
+     * @UpdateTime: 2026-12-01 12:35:26
      * @Param list<array<string,mixed>> $citations 作品引用记录
-     * @Return string 作品引用区 HTML
+     * @Return Generator<int,string> 逐批生成的作品引用区 HTML
      * @Throws \RuntimeException TCPDF 无法处理引用数据时抛出异常
      */
-    private function citationSection(array $citations): string
+    private function citationSection(array $citations): Generator
     {
+        $headers = ['作品', '引用次数', '问题', '引用平台', '诊断时间', '引用或发布地址'];
+        $widths = [23, 9, 22, 10, 15, 21];
+        $heading = $this->sectionTitle('CONTENT CITATIONS', '作品引用明细', count($citations).' 条记录');
         $rows = [];
         foreach ($citations as $citation) {
-            $url = $this->safeUrl((string) ($citation['url'] ?? ''));
+            $url = $this->safeUrl((string) ($citation['url'] ?? $citation['publication_url'] ?? ''));
             $link = $url !== ''
                 ? '<a href="'.$this->escape($url).'" style="color:#087640">'.$this->escape($url).'</a>'
                 : '—';
             $title = $this->escape((string) ($citation['title'] ?? '未命名作品'));
             $rows[] = [
                 $url !== '' ? '<a href="'.$this->escape($url).'" style="color:#28553a">'.$title.'</a>' : $title,
+                (string) ($citation['article_citation_count'] ?? 0),
                 $this->escape((string) ($citation['question'] ?? '—')),
                 (string) ($citation['platform'] ?? '—'),
                 (string) ($citation['time'] ?? '—'),
                 $link,
             ];
+            if (count($rows) === 100) {
+                yield $heading.$this->table($headers, $rows, $widths);
+                $heading = '';
+                $rows = [];
+            }
         }
 
-        return $this->sectionTitle('CONTENT CITATIONS', '作品引用明细', count($citations).' 条记录')
-            .$this->table(['作品', '问题', '引用平台', '诊断时间', '来源地址'], $rows, [25, 26, 11, 16, 22]);
+        if ($heading !== '' || $rows !== []) {
+            yield $heading.$this->table($headers, $rows, $widths);
+        }
     }
 
     /**

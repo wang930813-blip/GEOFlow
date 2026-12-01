@@ -4,7 +4,7 @@
  * Created by Codex.
  * @Date: 2026-11-30
  * @Time: 11:19:03
- * @UpdateTime: 2026-12-01 12:14:25
+ * @UpdateTime: 2026-12-01 12:32:43
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -26,38 +26,43 @@ use Illuminate\Support\Collection;
 
 final class WorkCitationTrackingService
 {
+    public const PER_PAGE = 20;
+
     /**
      * @Name: track
-     * @Description: 按正式发布地址匹配已确认的引用，记录每条命中的引用链接，同一回答中同篇文章只计一次。
+     * @Description: 汇总当前账号已发布作品及其确认引用，补齐零引用作品并按需分页。
      * @Author: cdkay
      * @CreateTime: 2026-11-30 11:19:03
-     * @UpdateTime: 2026-12-01 12:14:25
-     * @Param: BrandDiagnosisRun $run 当前已授权的诊断
+     * @UpdateTime: 2026-12-01 12:32:43
+     * @Param: BrandDiagnosisRun|null $run 当前已授权的诊断
      * @Param: Site|null $site 当前诊断站点
      * @Param: int $ownerAdminId 当前账号
      * @Param: Collection<int,BrandDiagnosisResult> $results 已筛选的回答
      * @Param: Collection<int,BrandDiagnosisQuestion> $questions 已筛选的问题
-     * @Return: array{items:list<array<string,mixed>>,summary:array<string,int>,owned_source_urls:array<int,array<string,true>>} 作品引用、统计与每条回答的自发作品链接
+     * @Param: array{page?:int,per_page?:int,search?:string} $options 列表分页和搜索条件
+     * @Return: array{items:list<array<string,mixed>>,summary:array<string,int>,owned_source_urls:array<int,array<string,true>>,pagination:array<string,int>|null} 作品引用、统计、自发作品标记和分页
      * @Throws: 无
      */
     public function track(
-        BrandDiagnosisRun $run,
+        ?BrandDiagnosisRun $run,
         ?Site $site,
         int $ownerAdminId,
         Collection $results,
-        Collection $questions
+        Collection $questions,
+        array $options = []
     ): array {
         $items = [];
         $candidates = [];
         $ownedSourceUrls = [];
-        $siteId = (int) $run->site_id;
-        $runOwnerId = (int) $run->owner_admin_id;
+        $siteId = (int) ($run?->site_id ?? $site?->id);
+        $runOwnerId = (int) $run?->owner_admin_id;
         $ownerAdminId = $ownerAdminId ?: $runOwnerId;
         if ($siteId <= 0 || $ownerAdminId <= 0 || ($runOwnerId > 0 && $runOwnerId !== $ownerAdminId)) {
             return [
                 'items' => [],
-                'summary' => ['citation_count' => 0, 'article_count' => 0, 'platform_count' => 0],
+                'summary' => ['citation_count' => 0, 'article_count' => 0, 'platform_count' => 0, 'published_article_count' => 0],
                 'owned_source_urls' => [],
+                'pagination' => $this->pagination($options, 0),
             ];
         }
 
@@ -87,7 +92,7 @@ final class WorkCitationTrackingService
             }
         }
 
-        $works = $candidates === [] ? [] : $this->publishedWorks($site, $siteId, $ownerAdminId, $candidates);
+        [$works, $published] = $this->publishedWorks($site, $siteId, $ownerAdminId, $candidates);
         $questionsById = $questions->keyBy('id');
         foreach ($candidates as $key => $matches) {
             // 一个链接关联多个不同作品时无法判定归属。
@@ -105,7 +110,7 @@ final class WorkCitationTrackingService
                 $ownedSourceUrls[$resultId][$match['url']] = true;
                 $items[$resultId.':'.$articleId] ??= [
                     ...$work,
-                    'run_id' => (int) $run->id,
+                    'run_id' => (int) $run?->id,
                     'question_id' => $questionId,
                     'result_id' => $resultId,
                     'question' => (string) ($questionsById->get($questionId)?->question ?? ''),
@@ -121,50 +126,110 @@ final class WorkCitationTrackingService
         }
 
         $articleCounts = collect($items)->countBy('article_id');
-        $rows = collect($items)
+        $citedRows = collect($items)
             ->sortByDesc('time')
             ->values()
             ->map(static fn (array $item): array => [
                 ...$item,
                 'article_citation_count' => $articleCounts->get($item['article_id']),
             ]);
+        // 保留逐条问答证据，为每篇没有确认引用的作品补一条零引用记录。
+        $uncitedRows = collect($published)->diffKeys($articleCounts)->sortKeysDesc()
+            ->map(static fn (array $work): array => [
+                ...$work,
+                'run_id' => $run?->id,
+                'question_id' => null,
+                'result_id' => null,
+                'question' => null,
+                'answer' => null,
+                'platform' => null,
+                'platform_key' => null,
+                'url' => null,
+                'domain' => null,
+                'citation_index' => null,
+                'time' => null,
+                'article_citation_count' => 0,
+            ]);
+        $search = trim($options['search'] ?? '');
+        $rows = $citedRows->concat($uncitedRows)
+            ->when($search !== '', fn (Collection $rows): Collection => $rows
+                ->filter(static fn (array $row): bool => mb_stripos(implode(' ', [
+                    $row['title'], $row['category'], $row['platform'], $row['question'],
+                    $row['domain'], $row['url'], $row['publication_url'],
+                ]), $search, 0, 'UTF-8') !== false));
+        $pagination = $this->pagination($options, $rows->count());
 
         return [
-            'items' => $rows->all(),
+            'items' => ($pagination === null ? $rows : $rows->forPage($pagination['page'], $pagination['per_page']))
+                ->values()->all(),
             'owned_source_urls' => $ownedSourceUrls,
             'summary' => [
-                'citation_count' => $rows->count(),
+                'citation_count' => $citedRows->count(),
                 'article_count' => $articleCounts->count(),
-                'platform_count' => $rows->pluck('platform')->unique()->count(),
+                'platform_count' => $citedRows->pluck('platform')->unique()->count(),
+                'published_article_count' => count($published),
             ],
+            'pagination' => $pagination,
+        ];
+    }
+
+    /**
+     * @Name: pagination
+     * @Description: 按已校验的页码和每页数量计算作品列表分页信息。
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 12:32:43
+     * @UpdateTime: 2026-12-01 12:32:43
+     * @Param: array{page?:int,per_page?:int,search?:string} $options 列表条件
+     * @Param: int $total 当前搜索结果的明细行总数
+     * @Return: array<string,int>|null 分页信息或报告模式下的空值
+     * @Throws: 无
+     */
+    private function pagination(array $options, int $total): ?array
+    {
+        if (! isset($options['page'])) {
+            return null;
+        }
+
+        $perPage = $options['per_page'] ?? self::PER_PAGE;
+
+        return [
+            'page' => $options['page'],
+            'per_page' => $perPage,
+            'total' => $total,
+            'total_pages' => max(1, (int) ceil($total / $perPage)),
         ];
     }
 
     /**
      * @Name: publishedWorks
-     * @Description: 读取当前站点和账号的媒资发布链接、分发链接和自有官网文章地址。
+     * @Description: 读取当前账号经官网、媒资和站点分发发布的作品及可匹配的引用地址。
      * @Author: cdkay
      * @CreateTime: 2026-11-30 11:19:03
-     * @UpdateTime: 2026-11-30 11:19:03
+     * @UpdateTime: 2026-12-01 12:32:43
      * @Param: Site|null $site 当前站点及绑定域名
      * @Param: int $siteId 站点编号
      * @Param: int $ownerAdminId 账号编号
      * @Param: array<string,mixed> $candidates 带有引用证据的网页
-     * @Return: array<string,array<int,array<string,mixed>>> 候选地址与已发布作品的对应关系
+     * @Return: array{array<string,array<int,array<string,mixed>>>,array<int,array<string,mixed>>} 候选链接匹配表及完整作品清单
      * @Throws: 无
      */
     private function publishedWorks(?Site $site, int $siteId, int $ownerAdminId, array $candidates): array
     {
         $works = [];
-        $remember = function (string $url, int $articleId, string $title, string $category) use ($candidates, &$works): void {
+        $published = [];
+        $remember = function (string $url, int $articleId, string $title, string $category) use ($candidates, &$works, &$published): void {
             $key = $this->urlKey($url);
+            $work = [
+                'article_id' => $articleId,
+                'title' => $title,
+                'category' => $category,
+                'publication_url' => $key === null ? null : $url,
+            ];
+            if (! isset($published[$articleId]['publication_url'])) {
+                $published[$articleId] = $work;
+            }
             if ($key !== null && isset($candidates[$key])) {
-                $works[$key][$articleId] ??= [
-                    'article_id' => $articleId,
-                    'title' => $title,
-                    'category' => $category,
-                    'publication_url' => $url,
-                ];
+                $works[$key][$articleId] ??= $work;
             }
         };
 
@@ -210,27 +275,16 @@ final class WorkCitationTrackingService
                 }
             }
         }
-        if ($origins === []) {
-            return $works;
-        }
-
-        // 只查询候选 URL 对应的官网文章别名，避免遍历整个文章库。
-        $slugs = [];
-        foreach (array_keys($candidates) as $key) {
-            if (preg_match('~^[^/]+/article/([^/?]+)$~D', $key, $parts) === 1) {
-                $slugs[] = rawurldecode($parts[1]);
-            }
-        }
-        foreach (array_chunk(array_unique($slugs), 200) as $chunk) {
-            $articles = (clone $ownedArticles)->published()->whereIn('slug', $chunk)->get(['id', 'slug', 'title']);
-            foreach ($articles as $article) {
-                foreach ($origins as $origin) {
-                    $remember($origin.'/article/'.rawurlencode((string) $article->slug), (int) $article->id, (string) $article->title, '自有官网');
-                }
+        // 只读取已发布作品的列表字段，逐批读取以控制长文章库的内存开销。
+        $articles = (clone $ownedArticles)->published()->select(['id', 'slug', 'title'])->lazyById();
+        foreach ($articles as $article) {
+            foreach ($origins ?: [null] as $origin) {
+                $url = $origin === null || $article->slug === '' ? '' : $origin.'/article/'.rawurlencode((string) $article->slug);
+                $remember($url, (int) $article->id, (string) $article->title, '自有官网');
             }
         }
 
-        return $works;
+        return [$works, $published];
     }
 
     /**

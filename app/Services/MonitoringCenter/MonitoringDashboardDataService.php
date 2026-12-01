@@ -7,7 +7,7 @@
  *
  * @Time: 17:37:32
  *
- * @UpdateTime: 2026-12-01 12:14:25
+ * @UpdateTime: 2026-12-01 12:32:43
  *
  * @Author: cdkay
  *
@@ -53,7 +53,7 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-12-01 11:38:21
+     * @UpdateTime: 2026-12-01 12:32:43
      *
      * @Param: Admin $admin 当前已认证管理员
      *
@@ -63,6 +63,7 @@ final class MonitoringDashboardDataService
      * @Param: int|null $conversationPage 对话页码，空值返回报告明细
      * @Param: int $conversationPerPage 每页对话数量
      * @Param: string $conversationSearch 问题、平台或回答的搜索词
+     * @Param: array{page?:int,per_page?:int,search?:string} $citationOptions 作品引用分页和搜索条件
      *
      * @Return: array<string,mixed> 监测报告、品牌诊断和账号上下文
      *
@@ -74,7 +75,8 @@ final class MonitoringDashboardDataService
         array $filters = [],
         ?int $conversationPage = null,
         int $conversationPerPage = self::CONVERSATIONS_PER_PAGE,
-        string $conversationSearch = ''
+        string $conversationSearch = '',
+        array $citationOptions = []
     ): array {
         $site = $this->resolveSite($admin, $site);
         $enterprise = $this->reportDataService->enterpriseReport($admin, $site, includeSearchRows: false);
@@ -99,7 +101,8 @@ final class MonitoringDashboardDataService
             $questionId,
             $conversationPage,
             $conversationPerPage,
-            $conversationSearch
+            $conversationSearch,
+            $citationOptions
         );
         $diagnosisFilterOptions = (array) ($latestDiagnosis['filter_options'] ?? []);
         $selectedFilters = (array) ($latestDiagnosis['selected_filters'] ?? []);
@@ -122,6 +125,11 @@ final class MonitoringDashboardDataService
                 'questions' => $diagnosisFilterOptions['questions'] ?? [],
             ],
             'latest_diagnosis' => $latestDiagnosis,
+            ...($latestDiagnosis === null ? [
+                'work_citations' => $this->citationPayload(
+                    $this->workCitationTracking->track(null, $site, $ownerAdminId, collect(), collect(), $citationOptions)
+                ),
+            ] : []),
         ];
     }
 
@@ -244,7 +252,7 @@ final class MonitoringDashboardDataService
      *
      * @CreateTime: 2026-11-02 17:37:32
      *
-     * @UpdateTime: 2026-12-01 12:14:25
+     * @UpdateTime: 2026-12-01 12:32:43
      *
      * @Param: Site|null $site 当前站点
      *
@@ -258,6 +266,7 @@ final class MonitoringDashboardDataService
      * @Param: int|null $conversationPage 对话页码，空值返回报告明细
      * @Param: int $conversationPerPage 每页对话数量
      * @Param: string $conversationSearch 对话搜索词
+     * @Param: array{page?:int,per_page?:int,search?:string} $citationOptions 作品引用分页和搜索条件
      *
      * @Return: array<string,mixed>|null 品牌诊断摘要和明细
      *
@@ -271,7 +280,8 @@ final class MonitoringDashboardDataService
         ?int $questionId,
         ?int $conversationPage,
         int $conversationPerPage,
-        string $conversationSearch
+        string $conversationSearch,
+        array $citationOptions
     ): ?array
     {
         if ((! $site instanceof Site && $ownerAdminId <= 0) || $runId === null) {
@@ -336,7 +346,7 @@ final class MonitoringDashboardDataService
             ->when($selectedPlatform !== '', fn (Collection $items): Collection => $items
                 ->filter(fn (BrandDiagnosisResult $result): bool => $this->platformKey((string) $result->platform) === $selectedPlatform))
             ->values();
-        $workCitations = $this->workCitationTracking->track($run, $site, $ownerAdminId, $results, $selectedQuestions);
+        $workCitations = $this->workCitationTracking->track($run, $site, $ownerAdminId, $results, $selectedQuestions, $citationOptions);
 
         return [
             'id' => (int) $run->id,
@@ -361,8 +371,7 @@ final class MonitoringDashboardDataService
                 $conversationPerPage,
                 $conversationSearch
             ),
-            'citations' => $workCitations['items'],
-            'citation_summary' => $workCitations['summary'],
+            ...$this->citationPayload($workCitations),
             'filter_options' => [
                 'platforms' => $platformOptions,
                 'questions' => $questionOptions,
@@ -371,6 +380,26 @@ final class MonitoringDashboardDataService
                 'platform' => $selectedPlatform,
                 'question_id' => $selectedQuestionId,
             ],
+        ];
+    }
+
+    /**
+     * @Name: citationPayload
+     * @Description: 输出监测中心、报告和开放平台共用的作品引用字段，有分页时包含分页信息。
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-12-01 12:32:43
+     * @UpdateTime: 2026-12-01 12:32:43
+     * @Param: array<string,mixed> $workCitations 作品追踪数据
+     * @Return: array<string,mixed> 作品列表、统计及分页
+     * @Throws: 无
+     */
+    private function citationPayload(array $workCitations): array
+    {
+        return [
+            'citations' => $workCitations['items'],
+            'citation_summary' => $workCitations['summary'],
+            ...($workCitations['pagination'] !== null ? ['citations_pagination' => $workCitations['pagination']] : []),
         ];
     }
 

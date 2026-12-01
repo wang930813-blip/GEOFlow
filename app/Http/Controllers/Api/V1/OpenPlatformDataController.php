@@ -7,7 +7,7 @@
  *
  * @Time: 12:11:31
  *
- * @UpdateTime: 2026-12-01 12:14:25
+ * @UpdateTime: 2026-12-01 12:32:43
  *
  * @Author: cdkay
  *
@@ -30,6 +30,7 @@ use App\Models\OpenPlatformApplication;
 use App\Models\Site;
 use App\Services\BrandDiagnosis\BrandDiagnosisPlatform;
 use App\Services\MonitoringCenter\MonitoringDashboardDataService;
+use App\Services\MonitoringCenter\WorkCitationTrackingService;
 use App\Support\CurrentSite;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -244,9 +245,16 @@ final class OpenPlatformDataController extends BaseApiController
 
     /**
      * 作品引用追踪
-     * 返回已匹配自有作品的引用次数、作品数、平台数，以及逐条问答证据。
+     * 分页返回已发布作品及引用证据，每篇零引用作品返回一条记录。
      * @Url [GET] /api/v1/open-platform/citations
      *      登录 是
+     *
+     *      分页参数：
+     *      page integer 可选 页码，默认 1，最大 1000000
+     *      per_page integer 可选 每页条数，默认 20，最大 100
+     *
+     *      筛选参数：
+     *      search string 可选 作品、问题或平台关键词，最长 200 字符
      *      run_id integer 可选 诊断记录编号；未传时使用日期范围内最新的已完成记录
      *      platform string 可选 平台键
      *      question_id integer 可选 诊断问题编号
@@ -255,9 +263,9 @@ final class OpenPlatformDataController extends BaseApiController
      *
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-11-30 11:19:03
+     * @UpdateTime: 2026-12-01 12:32:43
      *
-     * @Return JsonResponse 筛选条件、诊断摘要、引用统计和作品引用列表
+     * @Return JsonResponse 筛选条件、诊断摘要、引用统计、作品引用列表和分页
      * @Throws ApiException|ValidationException 令牌权限不足、记录越权或筛选参数无效
      */
     public function citations(
@@ -265,14 +273,25 @@ final class OpenPlatformDataController extends BaseApiController
         CurrentSite $currentSite,
         MonitoringDashboardDataService $dashboardData
     ): JsonResponse {
-        $dashboard = $this->filteredDashboard($request, $currentSite, $dashboardData);
+        $validated = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1', 'max:1000000'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'search' => ['sometimes', 'nullable', 'string', 'max:200'],
+        ]);
+        $dashboard = $this->filteredDashboard($request, $currentSite, $dashboardData, citationOptions: [
+            'page' => (int) ($validated['page'] ?? 1),
+            'per_page' => (int) ($validated['per_page'] ?? WorkCitationTrackingService::PER_PAGE),
+            'search' => trim($validated['search'] ?? ''),
+        ]);
         $diagnosis = $dashboard['latest_diagnosis'] ?? null;
+        $citations = $diagnosis ?? $dashboard['work_citations'];
 
         return $this->success($request, [
             'filters' => $dashboard['filters'] ?? [],
             'diagnosis' => $this->diagnosisMetadata($diagnosis),
-            'items' => $diagnosis['citations'] ?? [],
-            'summary' => $diagnosis['citation_summary'] ?? ['citation_count' => 0, 'article_count' => 0, 'platform_count' => 0],
+            'items' => $citations['citations'],
+            'summary' => $citations['citation_summary'],
+            'pagination' => $citations['citations_pagination'],
         ]);
     }
 
@@ -355,12 +374,13 @@ final class OpenPlatformDataController extends BaseApiController
      * @Description: 统一开放平台诊断分析接口的授权范围、筛选校验和站点边界。
      * @Author: cdkay
      * @CreateTime: 2026-11-20 10:26:46
-     * @UpdateTime: 2026-12-01 11:39:44
+     * @UpdateTime: 2026-12-01 12:32:43
      * @Param: Request $request 当前接口请求
      * @Param: CurrentSite $currentSite 当前站点上下文
      * @Param: MonitoringDashboardDataService $dashboardData 监测中心数据服务
      * @Param: int|null $conversationPage 对话页码，空值使用报告明细
      * @Param: int $conversationPerPage 每页对话数量
+     * @Param: array{page?:int,per_page?:int,search?:string} $citationOptions 作品引用分页和搜索条件
      * @Return array<string,mixed> 当前账号与站点范围内的标准化监测中心数据
      * @Throws ApiException|ValidationException 记录、问题、平台越权或筛选参数无效
      */
@@ -369,11 +389,19 @@ final class OpenPlatformDataController extends BaseApiController
         CurrentSite $currentSite,
         MonitoringDashboardDataService $dashboardData,
         ?int $conversationPage = null,
-        int $conversationPerPage = MonitoringDashboardDataService::CONVERSATIONS_PER_PAGE
+        int $conversationPerPage = MonitoringDashboardDataService::CONVERSATIONS_PER_PAGE,
+        array $citationOptions = []
     ): array {
         [$application, $admin, $site] = $this->openPlatformContext($request, $currentSite);
         $filters = $this->validateReportFilters($request);
-        $dashboard = $dashboardData->build($admin, $site, $filters, $conversationPage, $conversationPerPage);
+        $dashboard = $dashboardData->build(
+            $admin,
+            $site,
+            $filters,
+            $conversationPage,
+            $conversationPerPage,
+            citationOptions: $citationOptions
+        );
         $records = collect($dashboard['diagnosis_records'] ?? []);
 
         if (isset($filters['run_id']) && ! $records->contains('id', $filters['run_id'])) {
