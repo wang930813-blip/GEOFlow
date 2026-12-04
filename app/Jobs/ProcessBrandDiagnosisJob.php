@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Models\BrandDiagnosisBrandMention;
 use App\Models\BrandDiagnosisQuestion;
 use App\Models\BrandDiagnosisResult;
 use App\Models\BrandDiagnosisRun;
@@ -359,11 +360,21 @@ class ProcessBrandDiagnosisJob implements ShouldBeUnique, ShouldQueue
     }
 
     /**
-     * @param  list<array{brand:string,mention_count:int,mention_rank:int,sentiment:string,evidence:string,source_count?:int,meta?:array<string,mixed>}>  $brandMentions
+     * @Name: replaceBrandMentions
+     * @Description: 替换单条回答的全部提及，清理过滤范围内的旧记录，避免重新执行时发生唯一键冲突。
+     *
+     * @Author: cdkay
+     * @UpdateTime: 2026-12-04 11:10:55
+     *
+     * @Param: BrandDiagnosisResult $result 诊断回答
+     * @Param: list<array<string,mixed>> $brandMentions 品牌提及列表
+     * @Param: string $targetBrandName 目标品牌名称
+     * @Param: int $sourceCount 引用来源数量
+     * @Return: void
      */
     private function replaceBrandMentions(BrandDiagnosisResult $result, array $brandMentions, string $targetBrandName, int $sourceCount): void
     {
-        $result->brandMentions()->delete();
+        $result->brandMentions()->withoutGlobalScope(BrandDiagnosisBrandMention::COMPETITOR_EXCLUSIONS_SCOPE)->delete();
 
         foreach ($brandMentions as $mention) {
             $result->brandMentions()->create([

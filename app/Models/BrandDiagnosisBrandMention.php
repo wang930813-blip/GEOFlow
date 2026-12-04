@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\BelongsToSite;
 use App\Models\Concerns\BelongsToAdminOwner;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -11,6 +12,8 @@ class BrandDiagnosisBrandMention extends Model
 {
     use BelongsToSite;
     use BelongsToAdminOwner;
+
+    public const COMPETITOR_EXCLUSIONS_SCOPE = 'diagnosis_competitor_exclusions';
 
     protected $fillable = [
         'site_id',
@@ -43,6 +46,45 @@ class BrandDiagnosisBrandMention extends Model
             'is_target_brand' => 'boolean',
             'meta' => 'array',
         ];
+    }
+
+    /**
+     * @Name: booted
+     * @Description: 在读取诊断提及时按站点过滤已确认的同主体竞品，兼容历史记录和组合名称。
+     *
+     * @Author: cdkay
+     * @CreateTime: 2026-12-04 11:10:55
+     * @UpdateTime: 2026-12-04 11:10:55
+     *
+     * @Return: void
+     */
+    protected static function booted(): void
+    {
+        static::addGlobalScope(self::COMPETITOR_EXCLUSIONS_SCOPE, function (Builder $query): void {
+            foreach ((array) config('brand_diagnosis.competitor_exclusions', []) as $siteId => $names) {
+                if (! is_int($siteId) || $siteId <= 0 || ! is_array($names)) {
+                    continue;
+                }
+
+                foreach ($names as $name) {
+                    if (! is_string($name) || trim($name) === '') {
+                        continue;
+                    }
+
+                    // 同时匹配全称和带全称的组合名称，按字面量处理名称中的通配符。
+                    $pattern = '%'.strtr(trim($name), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+                    $siteColumn = $query->qualifyColumn('site_id');
+                    $targetColumn = $query->qualifyColumn('is_target_brand');
+                    $brandColumn = $query->getQuery()->getGrammar()->wrap($query->qualifyColumn('brand_name'));
+                    $query->where(function (Builder $rows) use ($siteId, $siteColumn, $targetColumn, $brandColumn, $pattern): void {
+                        $rows->whereNull($siteColumn)
+                            ->orWhere($siteColumn, '<>', $siteId)
+                            ->orWhere($targetColumn, true)
+                            ->orWhereRaw("$brandColumn NOT LIKE ? ESCAPE '!'", [$pattern]);
+                    });
+                }
+            }
+        });
     }
 
     public function run(): BelongsTo

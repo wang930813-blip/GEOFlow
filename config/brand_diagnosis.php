@@ -5,6 +5,7 @@ return [
     'question_count' => (int) env('BRAND_DIAGNOSIS_QUESTION_COUNT', 6),
     'question_candidate_multiplier' => max(1, (int) env('BRAND_DIAGNOSIS_QUESTION_CANDIDATE_MULTIPLIER', 3)),
     'job_timeout' => (int) env('BRAND_DIAGNOSIS_JOB_TIMEOUT', 1200),
+    'competitor_exclusions' => json_decode((string) env('BRAND_DIAGNOSIS_COMPETITOR_EXCLUSIONS', '{}'), true) ?: [],
 
     'open_api' => [
         'enabled' => filter_var(env('BRAND_DIAGNOSIS_OPEN_API_ENABLED', false), FILTER_VALIDATE_BOOLEAN),

@@ -2,6 +2,7 @@
 
 namespace App\Services\BrandDiagnosis;
 
+use App\Models\BrandDiagnosisBrandMention;
 use App\Models\BrandDiagnosisResult;
 use App\Models\BrandDiagnosisRun;
 use Illuminate\Support\Collection;
@@ -10,14 +11,27 @@ use Throwable;
 class BrandDiagnosisMentionBackfillService
 {
     /**
-     * @return array{processed:int,updated:int,skipped:int,failed:int,errors:list<string>}
+     * @Name: backfillRun
+     * @Description: 逐条补采成功回答的品牌提及。有历史提及的回答按已有记录判定跳过。
+     *
+     * @Author: cdkay
+     * @UpdateTime: 2026-12-04 11:10:55
+     *
+     * @Param: BrandDiagnosisRun $run 诊断任务
+     * @Param: bool $onlyMissing 是否仅补采未存储提及的回答
+     * @Param: string|null $platform 指定平台，空值表示全部平台
+     * @Return: array{processed:int,updated:int,skipped:int,failed:int,errors:list<string>} 补采结果
      */
     public function backfillRun(BrandDiagnosisRun $run, bool $onlyMissing = true, ?string $platform = null): array
     {
         $results = $run->results()
             ->where('status', 'success')
             ->when($platform !== null, fn ($query) => $query->where('platform', $platform))
-            ->with(['question', 'sources', 'brandMentions'])
+            ->with([
+                'question',
+                'sources',
+                'brandMentions' => fn ($query) => $query->withoutGlobalScope(BrandDiagnosisBrandMention::COMPETITOR_EXCLUSIONS_SCOPE),
+            ])
             ->orderBy('id')
             ->get();
 
@@ -149,11 +163,21 @@ class BrandDiagnosisMentionBackfillService
     }
 
     /**
-     * @param  list<array{brand:string,mention_count:int,mention_rank:int,sentiment:string,evidence:string,source_count?:int,meta?:array<string,mixed>}>  $brandMentions
+     * @Name: replaceBrandMentions
+     * @Description: 补采时完整替换单条回答以前存储的提及，以支持重复补采。
+     *
+     * @Author: cdkay
+     * @UpdateTime: 2026-12-04 11:10:55
+     *
+     * @Param: BrandDiagnosisResult $result 诊断回答
+     * @Param: list<array<string,mixed>> $brandMentions 品牌提及列表
+     * @Param: string $targetBrandName 目标品牌名称
+     * @Param: int $sourceCount 引用来源数量
+     * @Return: void
      */
     private function replaceBrandMentions(BrandDiagnosisResult $result, array $brandMentions, string $targetBrandName, int $sourceCount): void
     {
-        $result->brandMentions()->delete();
+        $result->brandMentions()->withoutGlobalScope(BrandDiagnosisBrandMention::COMPETITOR_EXCLUSIONS_SCOPE)->delete();
 
         foreach ($brandMentions as $mention) {
             $result->brandMentions()->create([
