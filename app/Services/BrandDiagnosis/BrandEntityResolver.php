@@ -75,8 +75,24 @@ class BrandEntityResolver
         return $aliases[0] ?? $this->normalizeWhitespace($brandName, false);
     }
 
-    public function canonicalKey(string $brandName): string
+    /**
+     * @Name: canonicalKey
+     * @Description: 返回报表归并使用的品牌键，优先采用原提及记录保存的品牌键。
+     *
+     * @Author: cdkay
+     * @UpdateTime: 2026-12-04 18:01:09
+     *
+     * @Param: string $brandName 品牌名称
+     * @Param: string|null $recordedKey 诊断提及保存的品牌键
+     * @Return: string 归并后的品牌键
+     */
+    public function canonicalKey(string $brandName, ?string $recordedKey = null): string
     {
+        $recordedKey = trim((string) $recordedKey);
+        if ($recordedKey !== '') {
+            return mb_strtolower($recordedKey, 'UTF-8');
+        }
+
         $brandName = $this->normalizeWhitespace($brandName);
         if ($brandName === '' || ! $this->isValidBrandName($brandName)) {
             return '';

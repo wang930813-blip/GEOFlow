@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\BelongsToSite;
 use App\Models\Concerns\BelongsToAdminOwner;
+use App\Services\BrandDiagnosis\BrandEntityResolver;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -50,11 +51,11 @@ class BrandDiagnosisBrandMention extends Model
 
     /**
      * @Name: booted
-     * @Description: 在读取诊断提及时按站点过滤已确认的同主体竞品，兼容历史记录和组合名称。
+     * @Description: 在读取诊断提及时按站点过滤已确认的同主体竞品，兼容组合名称及归并行。
      *
      * @Author: cdkay
      * @CreateTime: 2026-12-04 11:10:55
-     * @UpdateTime: 2026-12-04 11:10:55
+     * @UpdateTime: 2026-12-04 18:01:09
      *
      * @Return: void
      */
@@ -76,11 +77,20 @@ class BrandDiagnosisBrandMention extends Model
                     $siteColumn = $query->qualifyColumn('site_id');
                     $targetColumn = $query->qualifyColumn('is_target_brand');
                     $brandColumn = $query->getQuery()->getGrammar()->wrap($query->qualifyColumn('brand_name'));
-                    $query->where(function (Builder $rows) use ($siteId, $siteColumn, $targetColumn, $brandColumn, $pattern): void {
+                    $canonicalColumn = $query->qualifyColumn('meta').'->canonical_key';
+                    $canonicalKey = app(BrandEntityResolver::class)->canonicalKey($name);
+                    $query->where(function (Builder $rows) use ($siteId, $siteColumn, $targetColumn, $brandColumn, $pattern, $canonicalColumn, $canonicalKey): void {
                         $rows->whereNull($siteColumn)
                             ->orWhere($siteColumn, '<>', $siteId)
                             ->orWhere($targetColumn, true)
-                            ->orWhereRaw("$brandColumn NOT LIKE ? ESCAPE '!'", [$pattern]);
+                            ->orWhere(function (Builder $competitors) use ($brandColumn, $pattern, $canonicalColumn, $canonicalKey): void {
+                                $competitors->whereRaw("$brandColumn NOT LIKE ? ESCAPE '!'", [$pattern]);
+                                if ($canonicalKey !== '') {
+                                    $competitors->whereRaw("LOWER(TRIM($brandColumn)) <> ?", [$canonicalKey])
+                                        ->where(fn (Builder $keys) => $keys->whereNull($canonicalColumn)
+                                            ->orWhere($canonicalColumn, '<>', $canonicalKey));
+                                }
+                            });
                     });
                 }
             }

@@ -7,7 +7,7 @@
  *
  * @Time: 17:55:45
  *
- * @UpdateTime: 2026-12-04 17:15:08
+ * @UpdateTime: 2026-12-04 18:01:09
  *
  * @Author: cdkay
  *
@@ -127,6 +127,7 @@ final class BrandDiagnosisReportAnalytics
         if ($average !== null) {
             return [
                 'mention_count' => $average['mentioned'],
+                'mention_rate' => $average['mention_rate'],
                 'top1_count' => $average['top1_count'],
                 'top1_rate' => $average['top1_rate'],
                 'top3_count' => $average['top3_count'],
@@ -507,12 +508,10 @@ final class BrandDiagnosisReportAnalytics
         return $result->brandMentions
             ->reject(static fn ($mention): bool => (bool) $mention->is_target_brand)
             ->filter(static fn ($mention): bool => trim((string) $mention->brand_name) !== '')
-            ->groupBy(function ($mention): string {
-                $meta = (array) $mention->meta;
-                $key = trim((string) ($meta['canonical_key'] ?? ''));
-
-                return mb_strtolower($key !== '' ? $key : $this->brandEntityResolver->canonicalKey((string) $mention->brand_name), 'UTF-8');
-            })
+            ->groupBy(fn (BrandDiagnosisBrandMention $mention): string => $this->brandEntityResolver->canonicalKey(
+                (string) $mention->brand_name,
+                (string) ($mention->meta['canonical_key'] ?? ''),
+            ))
             ->map(function (Collection $mentions, string $key): array {
                 $first = $mentions->first();
                 $rank = $mentions

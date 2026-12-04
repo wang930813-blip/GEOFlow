@@ -832,11 +832,9 @@ final class MonitoringDashboardDataService
                 'question' => (string) $question->question,
                 'status' => (string) $question->status,
                 'result_count' => $successfulResults->count(),
-                'mention_rate' => $successfulResults->isNotEmpty()
-                    ? ($aliasMentions === null
-                        ? (int) round($metrics['mention_count'] * 100 / $successfulResults->count())
-                        : round($metrics['mention_count'] * 100 / $successfulResults->count(), 1))
-                    : 0,
+                'mention_rate' => $metrics['mention_rate'] ?? ($successfulResults->isNotEmpty()
+                    ? (int) round($metrics['mention_count'] * 100 / $successfulResults->count())
+                    : 0),
                 'platform_rates' => $platformRates,
                 ...$metrics,
             ];

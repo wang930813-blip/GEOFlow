@@ -20,13 +20,15 @@ use Illuminate\Support\Collection;
 
 final class BrandDiagnosisReportAliasMetrics
 {
+    public function __construct(private readonly BrandEntityResolver $brandEntityResolver) {}
+
     /**
      * @Name: mentions
-     * @Description: 仅为已配置的站点和目标品牌读取对应原始提及，兼容包含全称的组合名称。
+     * @Description: 仅为已配置的站点和目标品牌读取原始提及，按旧竞品榜的品牌键归并。
      *
      * @Author: cdkay
      * @CreateTime: 2026-12-04 17:15:08
-     * @UpdateTime: 2026-12-04 17:15:08
+     * @UpdateTime: 2026-12-04 18:01:09
      *
      * @Param: BrandDiagnosisRun $run 当前诊断
      * @Return: Collection|null 按回答索引的同主体提及，未配置时为空值
@@ -39,15 +41,24 @@ final class BrandDiagnosisReportAliasMetrics
             return null;
         }
 
-        $pattern = '%'.strtr(trim($alias), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+        $aliasKey = $this->brandEntityResolver->canonicalKey($alias);
+        if ($aliasKey === '') {
+            return null;
+        }
 
         return $run->brandMentions()
             ->withoutGlobalScopes(['current_site', 'admin_owner', BrandDiagnosisBrandMention::COMPETITOR_EXCLUSIONS_SCOPE])
             ->where('site_id', $run->site_id)
             ->where('is_target_brand', false)
-            ->whereRaw("brand_name LIKE ? ESCAPE '!'", [$pattern])
+            ->where('brand_name', '<>', '')
             ->orderBy('id')
-            ->get(['result_id', 'mention_count', 'mention_rank', 'sentiment'])
+            ->select(['result_id', 'brand_name', 'meta', 'mention_count', 'mention_rank', 'sentiment'])
+            ->cursor()
+            ->filter(fn (BrandDiagnosisBrandMention $mention): bool => $this->brandEntityResolver->canonicalKey(
+                (string) $mention->brand_name,
+                (string) ($mention->meta['canonical_key'] ?? ''),
+            ) === $aliasKey)
+            ->collect()
             ->groupBy('result_id');
     }
 
@@ -57,7 +68,7 @@ final class BrandDiagnosisReportAliasMetrics
      *
      * @Author: cdkay
      * @CreateTime: 2026-12-04 17:15:08
-     * @UpdateTime: 2026-12-04 17:15:08
+     * @UpdateTime: 2026-12-04 18:01:09
      *
      * @Param: Collection<int,BrandDiagnosisResult> $results 当前筛选范围的诊断回答
      * @Param: Collection|null $mentions 按回答索引的同主体提及
@@ -91,8 +102,8 @@ final class BrandDiagnosisReportAliasMetrics
 
             return [
                 'mentioned' => $rows->isNotEmpty(),
-                // 同一回答同时抽取全称及括号写法时，只计一次。
-                'count' => (int) $rows->max('mention_count'),
+                // 以回答去重覆盖率，提及次数沿用竞品榜的组内求和。
+                'count' => (int) $rows->sum('mention_count'),
                 'rank' => (int) $rows->where('mention_rank', '>', 0)->min('mention_rank'),
                 'sentiment' => $rows->first()?->sentiment,
             ];
@@ -106,15 +117,21 @@ final class BrandDiagnosisReportAliasMetrics
             $averages[$key] = collect([$value, $alias[$key]])->avg();
         }
 
-        return [
-            ...$averages,
-            'answer_count' => $answerCount,
-            'mention_rate' => round($averages['mentioned'] * 100 / $answerCount, 1),
-            'recommendation_rate' => round($averages['recommendation_count'] * 100 / $answerCount, 1),
-            'top1_rate' => round($averages['top1_count'] * 100 / $answerCount, 1),
-            'top3_rate' => round($averages['top3_count'] * 100 / $answerCount, 1),
-            'top5_rate' => round($averages['top5_count'] * 100 / $answerCount, 1),
+        $rateNumerators = [
+            'mention_rate' => 'mentioned',
+            'recommendation_rate' => 'recommendation_count',
+            'top1_rate' => 'top1_count',
+            'top3_rate' => 'top3_count',
+            'top5_rate' => 'top5_count',
         ];
+        foreach ($rateNumerators as $rate => $numerator) {
+            // 两个百分比先按榜单精度取值，再计算算术平均。
+            $targetRate = round($target[$numerator] * 100 / $answerCount, 1);
+            $aliasRate = round($alias[$numerator] * 100 / $answerCount, 1);
+            $averages[$rate] = round(($targetRate + $aliasRate) / 2, 1);
+        }
+
+        return [...$averages, 'answer_count' => $answerCount];
     }
 
     /**
