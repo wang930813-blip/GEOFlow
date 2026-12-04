@@ -4,6 +4,8 @@
  * Created by Codex.
  * @Date: 2026-11-26
  * @Time: 18:51:44
+ *
+ * @UpdateTime: 2026-12-03 16:11:15
  * @Author: cdkay
  * @Email: network@iyuanma.net
  *
@@ -1071,8 +1073,14 @@ class MonitoringReportDataService
     }
 
     /**
-     * @param  array<string,mixed>  $context
-     * @return list<array<string,mixed>>
+     * @Name: platformAnalysis
+     * @Description: 汇总平台表现，来源按平台和域名或地址预先去重，避免加载历史引用明细模型。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-26 18:51:44
+     * @UpdateTime: 2026-12-03 16:11:15
+     * @Param: array<string,mixed> $context 站点及账号范围
+     * @Return: list<array<string,mixed>> 平台表现列表
+     * @Throws: 无
      */
     private function platformAnalysis(array $context): array
     {
@@ -1091,19 +1099,18 @@ class MonitoringReportDataService
                 'mention_rank' => (int) $mention->mention_rank,
             ]);
         $sources = $this->scope(BrandDiagnosisSource::query(), $context)
-            ->get(['platform', 'domain', 'url'])
-            ->map(fn (BrandDiagnosisSource $source): array => [
-                'platform_key' => $this->normalizePlatformKey((string) $source->platform),
-                'domain' => (string) $source->domain,
-                'url' => (string) $source->url,
-            ]);
+            ->select('platform')
+            ->selectRaw("COALESCE(NULLIF(NULLIF(domain, ''), '0'), url) AS source_key")
+            ->distinct()
+            ->toBase()
+            ->get()
+            ->groupBy(fn ($source): string => $this->normalizePlatformKey((string) $source->platform));
 
         return $this->industryPlatformKeys($results)
             ->map(function (string $platform) use ($results, $mentions, $sources): array {
                 $platformResults = $results->where('platform_key', $platform);
                 $total = $platformResults->count();
                 $platformMentions = $mentions->where('platform_key', $platform);
-                $platformSources = $sources->where('platform_key', $platform);
 
                 return [
                     'platform_key' => $platform,
@@ -1111,8 +1118,8 @@ class MonitoringReportDataService
                     'analysis_count' => $total,
                     'top_rank_rates' => $this->rankRatesForMentions($platformMentions, $total),
                     'positive_sentiment_rate' => $this->rate($platformResults->where('sentiment', 'positive')->count(), $total),
-                    'source_count' => $platformSources
-                        ->map(fn (array $source): string => (string) ($source['domain'] ?: $source['url']))
+                    'source_count' => $sources->get($platform, collect())
+                        ->pluck('source_key')
                         ->filter()
                         ->unique()
                         ->count(),
@@ -1123,53 +1130,81 @@ class MonitoringReportDataService
     }
 
     /**
-     * @param  array<string,mixed>  $context
-     * @return list<array<string,mixed>>
+     * @Name: competitors
+     * @Description: 先查询提及次数最高的十个竞品，再按平台聚合提及频次和最佳名次，避免在 PHP 中加载历史提及明细。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-26 18:51:44
+     * @UpdateTime: 2026-12-03 16:11:15
+     * @Param: array<string,mixed> $context 站点及账号范围
+     * @Return: list<array<string,mixed>> 竞品及各平台表现列表
+     * @Throws: 无
      */
     private function competitors(array $context): array
     {
+        $mentions = $this->scope(BrandDiagnosisBrandMention::query(), $context)
+            ->where('is_target_brand', false);
+        $brands = (clone $mentions)
+            ->select('brand_name')
+            ->selectRaw('SUM(mention_count) AS mention_count, MIN(mention_rank) AS best_rank')
+            ->groupBy('brand_name')
+            ->orderByDesc('mention_count')
+            ->orderByRaw('MIN(id)')
+            ->limit(10)
+            ->toBase()
+            ->get();
+        if ($brands->isEmpty()) {
+            return [];
+        }
+
         $resultTotals = $this->scope(BrandDiagnosisResult::query(), $context)
             ->where('status', 'success')
-            ->get(['platform'])
-            ->map(fn (BrandDiagnosisResult $result): string => $this->normalizePlatformKey((string) $result->platform))
-            ->filter()
-            ->countBy();
-        $platformKeys = collect($resultTotals->keys())
+            ->select('platform')
+            ->selectRaw('COUNT(*) AS result_count')
+            ->groupBy('platform')
+            ->orderByRaw('MIN(id)')
+            ->toBase()
+            ->get()
+            ->groupBy(fn ($result): string => $this->normalizePlatformKey((string) $result->platform))
+            ->forget('')
+            ->map(fn (Collection $results): int => (int) $results->sum('result_count'));
+        $platformKeys = $resultTotals->keys()
             ->merge(self::DEFAULT_SEARCH_REPORT_PLATFORMS)
             ->unique()
             ->values();
 
-        return $this->scope(BrandDiagnosisBrandMention::query(), $context)
-            ->where('is_target_brand', false)
-            ->get(['brand_name', 'platform', 'mention_count', 'mention_rank'])
-            ->map(fn (BrandDiagnosisBrandMention $mention): array => [
-                'brand_name' => (string) $mention->brand_name,
-                'platform_key' => $this->normalizePlatformKey((string) $mention->platform),
-                'mention_count' => (int) $mention->mention_count,
-                'mention_rank' => (int) $mention->mention_rank,
-            ])
-            ->groupBy('brand_name')
-            ->map(function (Collection $mentions, string $brandName) use ($platformKeys, $resultTotals): array {
+        $brandMentions = $mentions->whereIn('brand_name', $brands->pluck('brand_name'))
+            ->select('brand_name', 'platform')
+            ->selectRaw('SUM(mention_count) AS mention_count, MIN(mention_rank) AS best_rank, COUNT(*) AS mention_rows')
+            ->groupBy('brand_name', 'platform')
+            ->toBase()
+            ->get()
+            ->groupBy('brand_name');
+
+        return $brands
+            ->map(function (object $brand) use ($brandMentions, $platformKeys, $resultTotals): array {
+                // 历史平台别名归并后，同一品牌的各项计数仍按原口径汇总。
+                $mentions = $brandMentions->get($brand->brand_name, collect())
+                    ->groupBy(fn ($mention): string => $this->normalizePlatformKey((string) $mention->platform));
                 $platforms = $platformKeys
                     ->map(function (string $platform) use ($mentions, $resultTotals): array {
-                        $platformMentions = $mentions->where('platform_key', $platform);
-                        $mentionRows = $platformMentions->count();
+                        $platformMentions = $mentions->get($platform, collect());
+                        $mentionRows = (int) $platformMentions->sum('mention_rows');
                         $totalResults = (int) ($resultTotals[$platform] ?? 0);
 
                         return [
                             'platform_key' => $platform,
                             'platform' => $this->platformLabel($platform),
                             'mention_count' => (int) $platformMentions->sum('mention_count'),
-                            'best_rank' => $mentionRows > 0 ? (int) $platformMentions->min('mention_rank') : 0,
+                            'best_rank' => (int) $platformMentions->min('best_rank'),
                             'rate' => $this->rate($mentionRows, $totalResults),
                         ];
                     })
                     ->values();
 
                 return [
-                    'brand_name' => $brandName,
-                    'mention_count' => (int) $mentions->sum('mention_count'),
-                    'best_rank' => (int) $mentions->min('mention_rank'),
+                    'brand_name' => (string) $brand->brand_name,
+                    'mention_count' => (int) $brand->mention_count,
+                    'best_rank' => (int) $brand->best_rank,
                     'platforms' => $platforms->all(),
                     'platform_rates' => $platforms
                         ->mapWithKeys(fn (array $platform): array => [
@@ -1178,9 +1213,7 @@ class MonitoringReportDataService
                         ->all(),
                 ];
             })
-            ->sortByDesc('mention_count')
             ->values()
-            ->take(10)
             ->all();
     }
 
@@ -1271,15 +1304,23 @@ class MonitoringReportDataService
     }
 
     /**
-     * @param  array<string,mixed>  $context
+     * @Name: distinctSourceCount
+     * @Description: 按来源域名或地址统计去重数量，兼容缺少域名的历史来源。
+     * @Author: cdkay
+     * @CreateTime: 2026-11-26 18:51:44
+     * @UpdateTime: 2026-12-03 16:11:15
+     * @Param: array<string,mixed> $context 站点及账号范围
+     * @Return: int 去重后的来源数量
+     * @Throws: 无
      */
     private function distinctSourceCount(array $context): int
     {
         return $this->scope(BrandDiagnosisSource::query(), $context)
-            ->get(['domain', 'url'])
-            ->map(fn ($source): string => (string) ($source->domain ?: $source->url))
+            ->selectRaw("COALESCE(NULLIF(NULLIF(domain, ''), '0'), url) AS source_key")
+            ->distinct()
+            ->toBase()
+            ->pluck('source_key')
             ->filter()
-            ->unique()
             ->count();
     }
 
