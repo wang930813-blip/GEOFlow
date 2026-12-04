@@ -28,6 +28,7 @@ use App\Models\BrandDiagnosisRun;
 use App\Models\BrandDiagnosisSource;
 use App\Models\Site;
 use App\Services\BrandDiagnosis\BrandDiagnosisReportAnalytics;
+use App\Services\BrandDiagnosis\BrandDiagnosisReportAliasMetrics;
 use App\Services\BrandDiagnosis\BrandDiagnosisPlatform;
 use App\Support\CurrentSite;
 use Illuminate\Database\Eloquent\Builder;
@@ -46,6 +47,7 @@ final class MonitoringDashboardDataService
         private readonly MonitoringReportDataService $reportDataService,
         private readonly BrandDiagnosisReportAnalytics $diagnosisAnalytics,
         private readonly WorkCitationTrackingService $workCitationTracking,
+        private readonly BrandDiagnosisReportAliasMetrics $aliasMetrics,
     ) {}
 
     /**
@@ -361,6 +363,7 @@ final class MonitoringDashboardDataService
                 $result->id => $confirmedSources->get($result->id),
             ]);
         $sourceDomainMatrix = $this->sourceDomainMatrix($results, $brandSources);
+        $aliasMentions = $this->aliasMetrics->mentions($run);
 
         return [
             'id' => (int) $run->id,
@@ -368,14 +371,15 @@ final class MonitoringDashboardDataService
             'status' => (string) $run->status,
             'created_at' => $run->created_at?->format('Y-m-d H:i:s') ?? '',
             'completed_at' => $run->completed_at?->format('Y-m-d H:i:s') ?? '',
-            'summary' => $this->summary($results, $selectedQuestions),
+            'summary' => $this->summary($results, $selectedQuestions, $aliasMentions),
             'advanced_analytics' => $this->diagnosisAnalytics->summarize(
                 $run,
                 $selectedPlatform !== '' ? $selectedPlatform : null,
-                $selectedQuestionId
+                $selectedQuestionId,
+                $aliasMentions,
             ),
-            'platforms' => $this->platforms($results),
-            'questions' => $this->questions($selectedQuestions, $selectedPlatform),
+            'platforms' => $this->platforms($results, $aliasMentions),
+            'questions' => $this->questions($selectedQuestions, $selectedPlatform, $aliasMentions),
             'sources' => $this->sources($results, $brandSources),
             'platform_sources' => $this->platformSources($results, $confirmedSources),
             'source_domain_matrix' => $sourceDomainMatrix,
@@ -641,7 +645,7 @@ final class MonitoringDashboardDataService
      * @Return: array<string,int|float|array<string,int|null>> 当前筛选条件下的诊断指标
      * @Throws: 无
      */
-    private function summary(Collection $results, Collection $questions): array
+    private function summary(Collection $results, Collection $questions, ?Collection $aliasMentions = null): array
     {
         $successfulResults = $results->where('status', 'success');
         $targetMentions = $successfulResults
@@ -668,6 +672,14 @@ final class MonitoringDashboardDataService
         $sentimentRate = $sentimentRows->isNotEmpty()
             ? (int) round($sentimentRows->whereIn('sentiment', ['positive', 'neutral'])->count() * 100 / $sentimentRows->count())
             : 0;
+
+        $average = $this->aliasMetrics->calculate($successfulResults, $aliasMentions);
+        if ($average !== null) {
+            $mentionRate = $average['mention_rate'];
+            $mentionCount = $average['mention_count'];
+            $averageRank = (float) ($average['average_rank'] ?? 0);
+            $sentimentRate = (int) round($average['sentiment_rate'] ?? 0);
+        }
 
         $rankScore = $averageRank > 0 ? max(0, 100 - (($averageRank - 1) * 5)) : 0;
         $brandScore = (int) min(100, round(
@@ -731,12 +743,12 @@ final class MonitoringDashboardDataService
      *
      * @Throws: 无
      */
-    private function platforms(Collection $results): array
+    private function platforms(Collection $results, ?Collection $aliasMentions = null): array
     {
         return $results
             ->where('status', 'success')
             ->groupBy(fn (BrandDiagnosisResult $result): string => $this->platformKey((string) $result->platform))
-            ->map(function (Collection $platformResults, string $platform): array {
+            ->map(function (Collection $platformResults, string $platform) use ($aliasMentions): array {
                 $mentions = $platformResults
                     ->flatMap(fn (BrandDiagnosisResult $result): Collection => $result->brandMentions)
                     ->filter(fn (BrandDiagnosisBrandMention $mention): bool => (bool) $mention->is_target_brand);
@@ -746,14 +758,17 @@ final class MonitoringDashboardDataService
                     : $platformResults->where('brand_mentioned', true)->count();
                 $ranked = $mentions->pluck('mention_rank')->filter(fn ($rank): bool => (int) $rank > 0);
                 $sentiment = $this->sentimentBreakdown($platformResults);
+                $average = $this->aliasMetrics->calculate($platformResults, $aliasMentions);
 
                 return [
                     'platform_key' => $platform,
                     'platform' => BrandDiagnosisPlatform::label($platform),
                     'total' => $total,
-                    'mentioned' => $mentionedResultCount,
-                    'mention_rate' => $total > 0 ? (int) round($mentionedResultCount * 100 / $total) : 0,
-                    'average_rank' => $ranked->isNotEmpty() ? round((float) $ranked->avg(), 2) : 0,
+                    'mentioned' => $average['mentioned'] ?? $mentionedResultCount,
+                    'mention_rate' => $average['mention_rate'] ?? ($total > 0 ? (int) round($mentionedResultCount * 100 / $total) : 0),
+                    'average_rank' => $average !== null
+                        ? round((float) ($average['average_rank'] ?? 0), 2)
+                        : ($ranked->isNotEmpty() ? round((float) $ranked->avg(), 2) : 0),
                     'positive_rate' => $sentiment['positive'],
                     'neutral_rate' => $sentiment['neutral'],
                     'negative_rate' => $sentiment['negative'],
@@ -782,17 +797,22 @@ final class MonitoringDashboardDataService
      *
      * @Throws: 无
      */
-    private function questions(Collection $questions, string $platformKey): array
+    private function questions(Collection $questions, string $platformKey, ?Collection $aliasMentions = null): array
     {
-        return $questions->map(function ($question) use ($platformKey): array {
+        return $questions->map(function ($question) use ($platformKey, $aliasMentions): array {
             $results = $question->results
                 ->when($platformKey !== '', fn (Collection $items): Collection => $items
                     ->filter(fn (BrandDiagnosisResult $result): bool => $this->platformKey((string) $result->platform) === $platformKey));
             $successfulResults = $results->where('status', 'success');
-            $metrics = $this->diagnosisAnalytics->questionMetrics($successfulResults);
+            $metrics = $this->diagnosisAnalytics->questionMetrics($successfulResults, $aliasMentions);
             $platformRates = $successfulResults
                 ->groupBy(fn (BrandDiagnosisResult $result): string => $this->platformKey((string) $result->platform))
-                ->map(function (Collection $platformResults): int {
+                ->map(function (Collection $platformResults) use ($aliasMentions): int|float {
+                    $average = $this->aliasMetrics->calculate($platformResults, $aliasMentions);
+                    if ($average !== null) {
+                        return $average['mention_rate'];
+                    }
+
                     $targetMentionRows = $platformResults
                         ->flatMap(fn (BrandDiagnosisResult $result): Collection => $result->brandMentions)
                         ->filter(fn (BrandDiagnosisBrandMention $mention): bool => (bool) $mention->is_target_brand);
@@ -813,7 +833,9 @@ final class MonitoringDashboardDataService
                 'status' => (string) $question->status,
                 'result_count' => $successfulResults->count(),
                 'mention_rate' => $successfulResults->isNotEmpty()
-                    ? (int) round($metrics['mention_count'] * 100 / $successfulResults->count())
+                    ? ($aliasMentions === null
+                        ? (int) round($metrics['mention_count'] * 100 / $successfulResults->count())
+                        : round($metrics['mention_count'] * 100 / $successfulResults->count(), 1))
                     : 0,
                 'platform_rates' => $platformRates,
                 ...$metrics,

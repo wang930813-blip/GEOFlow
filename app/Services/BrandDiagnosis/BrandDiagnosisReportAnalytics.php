@@ -7,7 +7,7 @@
  *
  * @Time: 17:55:45
  *
- * @UpdateTime: 2026-12-01 11:53:20
+ * @UpdateTime: 2026-12-04 17:15:08
  *
  * @Author: cdkay
  *
@@ -61,6 +61,7 @@ final class BrandDiagnosisReportAnalytics
     public function __construct(
         private readonly BrandEntityResolver $brandEntityResolver,
         private readonly BrandDiagnosisQuestionLabeler $questionLabeler,
+        private readonly BrandDiagnosisReportAliasMetrics $aliasMetrics,
     ) {}
 
     /**
@@ -84,7 +85,7 @@ final class BrandDiagnosisReportAnalytics
      *
      * @Throws: 无
      */
-    public function summarize(BrandDiagnosisRun $run, ?string $platform = null, ?int $questionId = null): array
+    public function summarize(BrandDiagnosisRun $run, ?string $platform = null, ?int $questionId = null, ?Collection $aliasMentions = null): array
     {
         $platform = $platform !== null ? $this->platformKey($platform) : null;
         $samples = $run->questions
@@ -100,8 +101,8 @@ final class BrandDiagnosisReportAnalytics
             ->values();
 
         return [
-            'metrics' => $this->sampleMetrics($samples),
-            'dimensions' => $this->dimensionRows($samples),
+            'metrics' => $this->sampleMetrics($samples, $aliasMentions),
+            'dimensions' => $this->dimensionRows($samples, $aliasMentions),
             'competitors' => $this->competitorRows($samples),
             'source_platforms' => $this->sourcePlatformRows($samples),
             'source_occurrences' => $samples->sum(static fn (array $sample): int => count($sample['source_domains'])),
@@ -120,8 +121,22 @@ final class BrandDiagnosisReportAnalytics
      * @Return: array<string,int|float|null> 问题指标的计数与百分比
      * @Throws: 无
      */
-    public function questionMetrics(Collection $successfulResults): array
+    public function questionMetrics(Collection $successfulResults, ?Collection $aliasMentions = null): array
     {
+        $average = $this->aliasMetrics->calculate($successfulResults, $aliasMentions);
+        if ($average !== null) {
+            return [
+                'mention_count' => $average['mentioned'],
+                'top1_count' => $average['top1_count'],
+                'top1_rate' => $average['top1_rate'],
+                'top3_count' => $average['top3_count'],
+                'top3_rate' => $average['top3_rate'],
+                'positive_count' => $average['positive_count'],
+                'sentiment_sample_count' => $average['sentiment_sample_count'],
+                'positive_rate' => $average['positive_rate'],
+            ];
+        }
+
         $mentionCount = $top1Count = $top3Count = $positiveCount = $sentimentSampleCount = 0;
 
         foreach ($successfulResults as $result) {
@@ -238,6 +253,7 @@ final class BrandDiagnosisReportAnalytics
             ->all();
 
         return [
+            'result' => $result,
             'result_id' => (int) $result->id,
             'question_id' => (int) $question->id,
             'dimension' => $this->questionLabeler->questionType(
@@ -280,8 +296,28 @@ final class BrandDiagnosisReportAnalytics
      * @param  Collection<int,array<string,mixed>>  $samples
      * @return array<string,int|float>
      */
-    private function sampleMetrics(Collection $samples): array
+    private function sampleMetrics(Collection $samples, ?Collection $aliasMentions = null): array
     {
+        if ($aliasMentions !== null) {
+            $average = $this->aliasMetrics->calculate($samples->pluck('result'), $aliasMentions);
+            if ($average !== null) {
+                return [
+                    'answer_count' => $average['answer_count'],
+                    'mention_count' => $average['mentioned'],
+                    'mention_rate' => $average['mention_rate'],
+                    'recommendation_count' => $average['recommendation_count'],
+                    'recommendation_rate' => $average['recommendation_rate'],
+                    'top1_count' => $average['top1_count'],
+                    'top1_rate' => $average['top1_rate'],
+                    'top3_count' => $average['top3_count'],
+                    'top3_rate' => $average['top3_rate'],
+                    'top5_count' => $average['top5_count'],
+                    'top5_rate' => $average['top5_rate'],
+                    'average_rank' => $average['average_rank'] !== null ? round($average['average_rank'], 2) : null,
+                ];
+            }
+        }
+
         $answers = $samples->count();
         $mentioned = $samples->where('target_mentioned', true)->count();
         $ranked = $samples->filter(static fn (array $sample): bool => (int) ($sample['target_rank'] ?? 0) > 0);
@@ -308,12 +344,12 @@ final class BrandDiagnosisReportAnalytics
      * @param  Collection<int,array<string,mixed>>  $samples
      * @return list<array<string,int|float|string|null>>
      */
-    private function dimensionRows(Collection $samples): array
+    private function dimensionRows(Collection $samples, ?Collection $aliasMentions = null): array
     {
         return $samples
             ->groupBy('dimension')
-            ->map(function (Collection $dimensionSamples, string $dimension): array {
-                $metrics = $this->sampleMetrics($dimensionSamples);
+            ->map(function (Collection $dimensionSamples, string $dimension) use ($aliasMentions): array {
+                $metrics = $this->sampleMetrics($dimensionSamples, $aliasMentions);
                 $ranked = $dimensionSamples
                     ->pluck('target_rank')
                     ->map(static fn (mixed $rank): int => (int) $rank)
@@ -327,7 +363,9 @@ final class BrandDiagnosisReportAnalytics
                     'dimension' => $dimension,
                     'question_count' => $dimensionSamples->pluck('question_id')->unique()->count(),
                     ...$metrics,
-                    'average_rank' => $ranked->isNotEmpty() ? round($ranked->avg(), 1) : null,
+                    'average_rank' => $aliasMentions !== null
+                        ? ($metrics['average_rank'] ?? null)
+                        : ($ranked->isNotEmpty() ? round($ranked->avg(), 1) : null),
                     'target_source_rate' => $this->rate($targetSourceOccurrences, $sourceOccurrences),
                 ];
             })

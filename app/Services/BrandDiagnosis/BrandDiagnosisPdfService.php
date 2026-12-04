@@ -119,9 +119,9 @@ class BrandDiagnosisPdfService
         return [
             'metrics' => [
                 'score' => (int) ($metrics['score'] ?? 0),
-                'mention_rate' => (int) ($metrics['mention_rate'] ?? 0),
+                'mention_rate' => $metrics['mention_rate'] ?? 0,
                 'average_rank' => (string) ($metrics['average_rank'] ?? '0'),
-                'mention_count' => (int) ($metrics['mention_count'] ?? 0),
+                'mention_count' => $metrics['mention_count'] ?? 0,
                 'sentiment_rate' => (int) ($metrics['sentiment_rate'] ?? 0),
             ],
             'analytics_metrics' => (array) ($analytics['metrics'] ?? []),
@@ -261,7 +261,7 @@ class BrandDiagnosisPdfService
             $this->card($x, $y, $cardW, $cardH);
             $this->text(number_format((float) ($metrics[$card['key']] ?? 0), 1).'%', $x + 3, $y + 4.2, $cardW - 6, 7, 13, $card['color'], 'B');
             $this->text($card['label'], $x + 3, $y + 13, $cardW - 6, 4, 7.5, [51, 65, 85], 'B');
-            $this->text(((int) ($metrics[$card['count']] ?? 0)).' / '.$answerCount.' 条有效回答', $x + 3, $y + 18.2, $cardW - 6, 3.5, 5.8, [100, 116, 139]);
+            $this->text(($metrics[$card['count']] ?? 0).' / '.$answerCount.' 条有效回答', $x + 3, $y + 18.2, $cardW - 6, 3.5, 5.8, [100, 116, 139]);
         }
 
         return $y + $cardH;
@@ -295,8 +295,8 @@ class BrandDiagnosisPdfService
                 $this->text($this->short((string) $platform['label'], 8), $labelX, $y + 4, $labelWidth, 4, 8, [15, 23, 42], 'B');
                 $this->pill('平台', $x + $cardW - 16, $y + 3.5, 12);
                 $metricW = ($cardW - 6) / 3;
-                $this->text(((int) ($metrics['mention_rate'] ?? 0)).'%', $x + 3, $y + 11, $metricW, 4, 8.2, [234, 88, 12], 'B', 'C');
-                $this->text((string) ((int) ($metrics['mention_count'] ?? 0)), $x + 3 + $metricW, $y + 11, $metricW, 4, 8.2, [15, 23, 42], 'B', 'C');
+                $this->text(($metrics['mention_rate'] ?? 0).'%', $x + 3, $y + 11, $metricW, 4, 8.2, [234, 88, 12], 'B', 'C');
+                $this->text((string) ($metrics['mention_count'] ?? 0), $x + 3 + $metricW, $y + 11, $metricW, 4, 8.2, [15, 23, 42], 'B', 'C');
                 $this->text((string) ($metrics['average_rank'] ?? '0'), $x + 3 + ($metricW * 2), $y + 11, $metricW, 4, 8.2, [15, 23, 42], 'B', 'C');
                 $this->text('提及率', $x + 3, $y + 15.2, $metricW, 3.2, 5.6, [71, 85, 105], '', 'C');
                 $this->text('次数', $x + 3 + $metricW, $y + 15.2, $metricW, 3.2, 5.6, [71, 85, 105], '', 'C');

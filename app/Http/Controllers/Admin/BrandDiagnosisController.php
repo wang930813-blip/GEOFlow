@@ -11,6 +11,7 @@ use App\Services\BrandDiagnosis\BrandDiagnosisPdfService;
 use App\Services\BrandDiagnosis\BrandDiagnosisPlatform;
 use App\Services\BrandDiagnosis\BrandDiagnosisQuestionLabeler;
 use App\Services\BrandDiagnosis\BrandDiagnosisReportAnalytics;
+use App\Services\BrandDiagnosis\BrandDiagnosisReportAliasMetrics;
 use App\Services\BrandDiagnosis\BrandDiagnosisRunService;
 use App\Services\BrandDiagnosis\BrandDiagnosisSnapshotPayload;
 use App\Services\BrandDiagnosis\BrandEntityResolver;
@@ -38,7 +39,8 @@ class BrandDiagnosisController extends Controller
         private readonly BrandDiagnosisSnapshotPayload $snapshotPayload,
         private readonly BrandEntityResolver $brandEntityResolver,
         private readonly BrandDiagnosisModelSettings $modelSettings,
-        private readonly BrandDiagnosisReportAnalytics $reportAnalytics
+        private readonly BrandDiagnosisReportAnalytics $reportAnalytics,
+        private readonly BrandDiagnosisReportAliasMetrics $reportAliasMetrics,
     ) {}
 
     public function index(Request $request): View
@@ -544,7 +546,7 @@ class BrandDiagnosisController extends Controller
                     'results' => fn ($query) => $query
                         ->withoutGlobalScope('current_site')
                         ->select([
-                            'id', 'question_id', 'platform', 'status', 'answer', 'mention_rank',
+                            'id', 'question_id', 'platform', 'status', 'answer', 'brand_mentioned', 'mention_count', 'mention_rank', 'sentiment',
                             'error_message', 'snapshot_token', 'official_share_url',
                         ])
                         ->with([
@@ -1094,23 +1096,21 @@ class BrandDiagnosisController extends Controller
             ->values()
             ->all();
 
-        $data = [
-            'all' => [
-                'metrics' => $this->platformMetrics($run),
-                'analytics' => $this->reportAnalytics->summarize($run),
-                'rankings' => $this->brandRankings($run),
-                'sources' => $this->sourceRows($run),
-                'conversations' => $this->conversationRows($run),
-            ],
-        ];
-
-        foreach ($platforms as $platform) {
-            $data[$platform] = [
-                'metrics' => $this->platformMetrics($run, $platform),
-                'analytics' => $this->reportAnalytics->summarize($run, $platform),
-                'rankings' => $this->brandRankings($run, $platform),
+        $aliasMentions = $this->reportAliasMetrics->mentions($run);
+        $results = $run->questions->flatMap(static fn ($question): Collection => $question->results);
+        $data = [];
+        foreach ([null, ...$platforms] as $platform) {
+            $platformResults = $platform !== null ? $results->where('platform', $platform) : $results;
+            $average = $this->reportAliasMetrics->calculate($platformResults, $aliasMentions);
+            $data[$platform ?? 'all'] = [
+                'metrics' => $this->platformMetrics($run, $platform, $average),
+                'analytics' => $this->reportAnalytics->summarize($run, $platform, aliasMentions: $aliasMentions),
+                'rankings' => $this->brandRankings($run, $platform, $average),
             ];
         }
+
+        $data['all']['sources'] = $this->sourceRows($run);
+        $data['all']['conversations'] = $this->conversationRows($run);
 
         return $data;
     }
@@ -1140,7 +1140,7 @@ class BrandDiagnosisController extends Controller
     /**
      * @return array{score:int,mention_rate:int,average_rank:string,mention_count:int,sentiment_rate:int}
      */
-    private function platformMetrics(BrandDiagnosisRun $run, ?string $platform = null): array
+    private function platformMetrics(BrandDiagnosisRun $run, ?string $platform = null, ?array $average = null): array
     {
         $platform = $platform !== null ? strtolower(trim($platform)) : null;
         $results = $run->questions
@@ -1165,6 +1165,13 @@ class BrandDiagnosisController extends Controller
             $mentionCount = (int) $targetMentions->sum('mention_count');
             $averageRank = (float) ($targetMentions->where('mention_rank', '>', 0)->avg('mention_rank') ?: 0);
             $sentimentRate = (int) round(($targetMentions->whereIn('sentiment', ['positive', 'neutral'])->count() / max(1, $targetMentions->count())) * 100);
+        }
+
+        if ($average !== null) {
+            $mentionRate = $average['mention_rate'];
+            $mentionCount = $average['mention_count'];
+            $averageRank = (float) ($average['average_rank'] ?? 0);
+            $sentimentRate = (int) round($average['sentiment_rate'] ?? 0);
         }
 
         $rankScore = $averageRank > 0
@@ -1309,7 +1316,7 @@ class BrandDiagnosisController extends Controller
      *   average_rank:list<array{brand:string,rate:int,count:int,rank:string,rank_value:float,display_rank:int|string,is_target_brand:bool}>
      * }
      */
-    private function brandRankings(BrandDiagnosisRun $run, ?string $platform = null): array
+    private function brandRankings(BrandDiagnosisRun $run, ?string $platform = null, ?array $average = null): array
     {
         $mentions = $run->brandMentions
             ->when($platform !== null, fn (Collection $items): Collection => $items->where('platform', $platform))
@@ -1383,6 +1390,23 @@ class BrandDiagnosisController extends Controller
             'is_target_brand' => true,
         ];
 
+        if ($average !== null) {
+            $brand = (string) $run->brand_name;
+            $rank = (float) ($average['average_rank'] ?? 0);
+            $targetRow = [
+                'brand' => $brand,
+                'aliases' => [$brand],
+                'title' => $brand,
+                'rate' => $average['mention_rate'],
+                'count' => $average['mention_count'],
+                'rank_value' => $rank,
+                'rank_sort' => $rank > 0 ? $rank : 999999,
+                'rank' => $this->formatAverageRank($rank),
+                'is_target_brand' => true,
+            ];
+            $grouped = $grouped->where('is_target_brand', false)->push($targetRow);
+        }
+
         $rateRows = $this->withDisplayRanks($grouped, 'rate', true);
         $countRows = $this->withDisplayRanks($grouped, 'count', true);
         $averageRankRows = $this->withDisplayRanks($grouped, 'rank_sort', false);
@@ -1395,8 +1419,8 @@ class BrandDiagnosisController extends Controller
                     'brand' => (string) $row['brand'],
                     'aliases' => (array) ($row['aliases'] ?? []),
                     'title' => (string) ($row['title'] ?? $row['brand']),
-                    'rate' => (int) $row['rate'],
-                    'count' => (int) $row['count'],
+                    'rate' => $row['rate'],
+                    'count' => $row['count'],
                     'rank' => (string) $row['rank'],
                     'rank_value' => (float) $row['rank_value'],
                     'display_rank' => $row['display_rank'],
