@@ -5,6 +5,9 @@ x-app-dns: &app-dns
   - ${DOCKER_DNS_1:-223.5.5.5}
   - ${DOCKER_DNS_2:-119.29.29.29}
 
+x-diagnosis-queue-environment: &diagnosis-queue-environment
+  BRAND_DIAGNOSIS_QUEUE: ${BRAND_DIAGNOSIS_QUEUE:-brand-diagnosis}
+
 services:
   postgres:
     image: ${PGVECTOR_IMAGE:-m.daocloud.io/docker.io/pgvector/pgvector:pg16}
@@ -91,6 +94,7 @@ services:
     container_name: geoflow-app-prod
     working_dir: /var/www/html
     command: ["php-fpm", "-F", "-d", "memory_limit=${PHP_FPM_MEMORY_LIMIT:-512M}"]
+    environment: *diagnosis-queue-environment
     env_file:
       - ./.env.prod
     dns: *app-dns
@@ -149,6 +153,7 @@ services:
         COMPOSER_PACKAGIST_MIRROR: ${COMPOSER_PACKAGIST_MIRROR:-https://mirrors.aliyun.com/composer/}
     container_name: geoflow-queue-prod
     working_dir: /var/www/html
+    environment: *diagnosis-queue-environment
     env_file:
       - ./.env.prod
     dns: *app-dns
@@ -174,6 +179,41 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  brand-diagnosis:
+    image: geoflow-app-prod:latest
+    scale: ${BRAND_DIAGNOSIS_WORKERS:-5}
+    working_dir: /var/www/html
+    env_file:
+      - ./.env.prod
+    dns: *app-dns
+    environment:
+      <<: *diagnosis-queue-environment
+      AUTO_MIGRATE: "false"
+      AUTO_SEED: "false"
+      AUTO_OPTIMIZE: "false"
+    command:
+      - php
+      - -d
+      - memory_limit=${QUEUE_WORKER_PHP_MEMORY_LIMIT:-512M}
+      - artisan
+      - queue:work
+      - redis
+      - --queue=${BRAND_DIAGNOSIS_QUEUE:-brand-diagnosis}
+      - --sleep=1
+      - --tries=1
+      - --memory=${QUEUE_WORKER_MEMORY_LIMIT:-512}
+      - --timeout=${QUEUE_WORKER_TIMEOUT:-1260}
+    volumes:
+      - ./.env.prod:/var/www/html/.env
+      - ./storage:/var/www/html/storage
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    stop_grace_period: ${BRAND_DIAGNOSIS_WORKER_STOP_GRACE_PERIOD:-1260s}
+    restart: unless-stopped
+
   scheduler:
     image: geoflow-app-prod:latest
     build:
@@ -187,6 +227,7 @@ services:
         COMPOSER_PACKAGIST_MIRROR: ${COMPOSER_PACKAGIST_MIRROR:-https://mirrors.aliyun.com/composer/}
     container_name: geoflow-scheduler-prod
     working_dir: /var/www/html
+    environment: *diagnosis-queue-environment
     env_file:
       - ./.env.prod
     dns: *app-dns

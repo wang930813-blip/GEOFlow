@@ -185,7 +185,7 @@ class GenerateBrandDiagnosisQuestionsJob implements ShouldQueue
             ]);
 
             if (trim((string) $run->api_task_key) !== '') {
-                AutoConfirmBrandDiagnosisRunJob::dispatch((int) $run->id)->onQueue('geoflow');
+                AutoConfirmBrandDiagnosisRunJob::dispatch((int) $run->id)->onQueue((string) config('brand_diagnosis.queue'));
             }
         } catch (Throwable $exception) {
             $this->markFailed($run, $exception);

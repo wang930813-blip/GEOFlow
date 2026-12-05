@@ -5,6 +5,7 @@ return [
     'question_count' => (int) env('BRAND_DIAGNOSIS_QUESTION_COUNT', 6),
     'question_candidate_multiplier' => max(1, (int) env('BRAND_DIAGNOSIS_QUESTION_CANDIDATE_MULTIPLIER', 3)),
     'job_timeout' => (int) env('BRAND_DIAGNOSIS_JOB_TIMEOUT', 1200),
+    'queue' => env('BRAND_DIAGNOSIS_QUEUE', 'geoflow'),
     'competitor_exclusions' => json_decode((string) env('BRAND_DIAGNOSIS_COMPETITOR_EXCLUSIONS', '{}'), true) ?: [],
     'report_average_aliases' => json_decode((string) env('BRAND_DIAGNOSIS_REPORT_AVERAGE_ALIASES', '{}'), true) ?: [],
 

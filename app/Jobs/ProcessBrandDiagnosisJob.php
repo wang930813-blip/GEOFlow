@@ -92,9 +92,14 @@ class ProcessBrandDiagnosisJob implements ShouldBeUnique, ShouldQueue
                 return;
             }
 
-            foreach ($questions as $question) {
-                self::dispatch((int) $run->id, (int) $question->id)->onQueue('geoflow');
-            }
+            // 每笔诊断只将当前一道题放入队列，结算后再调度下一题。
+            $queue = $this->queue ?? (string) config('brand_diagnosis.queue');
+            $jobs = $questions->map(fn (BrandDiagnosisQuestion $question): self => (new self(
+                (int) $run->id,
+                (int) $question->id,
+            ))->onQueue($queue));
+            $first = $jobs->shift();
+            dispatch($first->chain($jobs->all()));
 
             return;
         }
@@ -219,6 +224,7 @@ class ProcessBrandDiagnosisJob implements ShouldBeUnique, ShouldQueue
 
         $question = $run->questions()->whereKey($this->questionId)->first();
         if (! $question) {
+            $this->dispatchNextJobInChain();
             return;
         }
 
@@ -241,6 +247,8 @@ class ProcessBrandDiagnosisJob implements ShouldBeUnique, ShouldQueue
         app(BrandDiagnosisMetricsCalculator::class)->refreshRun($run);
         $run->refresh();
         $this->completeRunIfSettled($run, $platforms);
+        // 当前题目已经记录失败，继续处理同一诊断中尚未采样的问题。
+        $this->dispatchNextJobInChain();
     }
 
     private function recordPlatformFailure(BrandDiagnosisRun $run, BrandDiagnosisQuestion $question, string $platform, string $message): void

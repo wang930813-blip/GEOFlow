@@ -164,7 +164,7 @@ class BrandDiagnosisRunService
             ]);
         });
 
-        GenerateBrandDiagnosisQuestionsJob::dispatch((int) $run->id)->onQueue('geoflow');
+        GenerateBrandDiagnosisQuestionsJob::dispatch((int) $run->id)->onQueue((string) config('brand_diagnosis.queue'));
 
         return $run;
     }
@@ -208,7 +208,7 @@ class BrandDiagnosisRunService
             ]);
         });
 
-        GenerateBrandDiagnosisQuestionsJob::dispatch((int) $run->id)->onQueue('geoflow');
+        GenerateBrandDiagnosisQuestionsJob::dispatch((int) $run->id)->onQueue((string) config('brand_diagnosis.queue'));
 
         return $run;
     }
@@ -375,7 +375,7 @@ class BrandDiagnosisRunService
             return $newRun;
         });
 
-        ProcessBrandDiagnosisJob::dispatch((int) $run->id)->onQueue('geoflow');
+        ProcessBrandDiagnosisJob::dispatch((int) $run->id)->onQueue((string) config('brand_diagnosis.queue'));
 
         return $run;
     }
@@ -443,7 +443,7 @@ class BrandDiagnosisRunService
             return $lockedRun->refresh();
         });
 
-        ProcessBrandDiagnosisJob::dispatch((int) $run->id)->onQueue('geoflow');
+        ProcessBrandDiagnosisJob::dispatch((int) $run->id)->onQueue((string) config('brand_diagnosis.queue'));
 
         return $run;
     }
